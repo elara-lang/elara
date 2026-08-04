@@ -1,0 +1,21 @@
+[package]
+name = "elara"
+version = "1.0.0"
+edition = "2024"
+rust-version = "1.85"
+
+[lib]
+name = "elara"
+crate-type = ["rlib", "staticlib", "cdylib"]
+
+[[bin]]
+name = "elara"
+path = "src/main.rs"
+
+[dependencies]
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "unwind"
