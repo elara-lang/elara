@@ -12,6 +12,10 @@ crate-type = ["rlib", "staticlib", "cdylib"]
 name = "elara"
 path = "src/main.rs"
 
+[[bin]]
+name = "elarac"
+path = "src/bin/elarac.rs"
+
 [dependencies]
 
 [profile.release]
