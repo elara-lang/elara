@@ -1,4 +1,5 @@
 mod cursor;
+mod operators;
 pub mod token;
 
 use cursor::Cursor;
@@ -50,34 +51,28 @@ impl<'a> Lexer<'a> {
             };
         }
 
-        if byte == b'~' && self.cursor.peek_next() == Some(b'=') {
-            self.cursor.advance_byte();
-            self.cursor.advance_byte();
-            return Token {
-                kind: TokenKind::Error,
-                lexeme: "Invalid operator '~='; use '!=' for inequality",
+        match operators::scan_operator(&mut self.cursor) {
+            Some(Ok(kind)) => Token {
+                kind,
+                lexeme: self.cursor.slice_from_start(),
                 line,
                 column,
-            };
-        }
-
-        if (byte == b'&' || byte == b'|') && self.cursor.peek_next() == Some(byte) {
-            self.cursor.advance_byte();
-            self.cursor.advance_byte();
-            return Token {
+            },
+            Some(Err(message)) => Token {
                 kind: TokenKind::Error,
-                lexeme: "Use 'and'/'or' instead of '&&'/'||'",
+                lexeme: message,
                 line,
                 column,
-            };
-        }
-
-        self.cursor.advance_char();
-        Token {
-            kind: TokenKind::Error,
-            lexeme: "Unexpected character",
-            line,
-            column,
+            },
+            None => {
+                self.cursor.advance_char();
+                Token {
+                    kind: TokenKind::Error,
+                    lexeme: "Unexpected character",
+                    line,
+                    column,
+                }
+            }
         }
     }
 
