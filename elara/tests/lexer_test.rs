@@ -27,6 +27,58 @@ fn lexer_skips_utf8_bom_shebang_and_tracks_lines_and_columns() {
 }
 
 #[test]
+fn lexer_scans_numbers_with_underscores_and_keeps_range_dots_separate() {
+    let mut integers = Lexer::new("42 1_000_000 0xFF_00 0b1010_0101 0o755 9223372036854775807");
+    for (kind, lexeme) in [
+        (TokenKind::Int, "42"),
+        (TokenKind::Int, "1_000_000"),
+        (TokenKind::Int, "0xFF_00"),
+        (TokenKind::Int, "0b1010_0101"),
+        (TokenKind::Int, "0o755"),
+        (TokenKind::Int, "9223372036854775807"),
+    ] {
+        let token = integers.next_token();
+        assert_eq!(token.kind, kind);
+        assert_eq!(token.lexeme, lexeme);
+    }
+    assert_eq!(integers.next_token().kind, TokenKind::Eof);
+
+    let mut floats = Lexer::new("3.14159 1e-9 2.5E+12 1.5e3 10e2");
+    for (kind, lexeme) in [
+        (TokenKind::Float, "3.14159"),
+        (TokenKind::Float, "1e-9"),
+        (TokenKind::Float, "2.5E+12"),
+        (TokenKind::Float, "1.5e3"),
+        (TokenKind::Float, "10e2"),
+    ] {
+        let token = floats.next_token();
+        assert_eq!(token.kind, kind);
+        assert_eq!(token.lexeme, lexeme);
+    }
+    assert_eq!(floats.next_token().kind, TokenKind::Eof);
+
+    let mut range = Lexer::new("1..10");
+    let start = range.next_token();
+    assert_eq!(start.kind, TokenKind::Int);
+    assert_eq!(start.lexeme, "1");
+    let dots = range.next_token();
+    assert_eq!(dots.kind, TokenKind::DotDot);
+    assert_eq!(dots.lexeme, "..");
+    let end = range.next_token();
+    assert_eq!(end.kind, TokenKind::Int);
+    assert_eq!(end.lexeme, "10");
+    assert_eq!(range.next_token().kind, TokenKind::Eof);
+
+    for invalid in ["9223372036854775808", "0x8000000000000000"] {
+        let mut lexer = Lexer::new(invalid);
+        let token = lexer.next_token();
+        assert_eq!(token.kind, TokenKind::Error);
+        assert_eq!(token.lexeme, "Integer literal out of range");
+        assert_eq!(lexer.next_token().kind, TokenKind::Eof);
+    }
+}
+
+#[test]
 fn lexer_handles_nested_block_comments_and_rejects_tilde_eq_and_logical_symbols() {
     let mut lexer = Lexer::new("/* outer /* inner */ outer */\n// line\n");
     assert_eq!(lexer.next_token().kind, TokenKind::Newline);

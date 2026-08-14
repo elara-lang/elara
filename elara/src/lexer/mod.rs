@@ -1,5 +1,6 @@
 mod cursor;
 mod keyword;
+mod number;
 mod operators;
 pub mod token;
 
@@ -77,6 +78,23 @@ impl<'a> Lexer<'a> {
                 lexeme,
                 line,
                 column,
+            };
+        }
+
+        if byte.is_ascii_digit() {
+            return match number::scan_number(&mut self.cursor) {
+                Ok(kind) => Token {
+                    kind,
+                    lexeme: self.cursor.slice_from_start(),
+                    line,
+                    column,
+                },
+                Err(message) => Token {
+                    kind: TokenKind::Error,
+                    lexeme: message,
+                    line,
+                    column,
+                },
             };
         }
 
