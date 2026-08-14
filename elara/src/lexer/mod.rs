@@ -1,9 +1,12 @@
 mod cursor;
+mod keyword;
 mod operators;
 pub mod token;
 
 use cursor::Cursor;
 pub use token::{Token, TokenKind};
+
+pub const ELARA_MAX_IDENT_LEN: usize = 255;
 
 pub struct Lexer<'a> {
     cursor: Cursor<'a>,
@@ -46,6 +49,32 @@ impl<'a> Lexer<'a> {
             return Token {
                 kind: TokenKind::Newline,
                 lexeme: self.cursor.slice_from_start(),
+                line,
+                column,
+            };
+        }
+
+        if byte.is_ascii_alphabetic() || byte == b'_' {
+            while let Some(next) = self.cursor.peek() {
+                if next.is_ascii_alphanumeric() || next == b'_' {
+                    self.cursor.advance_byte();
+                } else {
+                    break;
+                }
+            }
+            let lexeme = self.cursor.slice_from_start();
+            if lexeme.len() > ELARA_MAX_IDENT_LEN {
+                return Token {
+                    kind: TokenKind::Error,
+                    lexeme: "Identifier exceeds maximum length of 255 bytes",
+                    line,
+                    column,
+                };
+            }
+            let kind = keyword::keyword_kind(lexeme).unwrap_or(TokenKind::Ident);
+            return Token {
+                kind,
+                lexeme,
                 line,
                 column,
             };
