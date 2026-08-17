@@ -10,10 +10,14 @@ pub use string::unescape_string;
 pub use token::{Token, TokenKind};
 
 pub const ELARA_MAX_IDENT_LEN: usize = 255;
+pub const ELARA_MAX_INTERP_DEPTH: usize = 16;
 
 pub struct Lexer<'a> {
-    cursor: Cursor<'a>,
+    pub(super) cursor: Cursor<'a>,
     skip_newlines: bool,
+    pub(super) interp_depth: usize,
+    pub(super) brace_counters: [u32; ELARA_MAX_INTERP_DEPTH],
+    pub(super) interp_is_triple: [bool; ELARA_MAX_INTERP_DEPTH],
 }
 
 impl<'a> Lexer<'a> {
@@ -21,6 +25,9 @@ impl<'a> Lexer<'a> {
         Self {
             cursor: Cursor::new(source),
             skip_newlines: false,
+            interp_depth: 0,
+            brace_counters: [0; ELARA_MAX_INTERP_DEPTH],
+            interp_is_triple: [false; ELARA_MAX_INTERP_DEPTH],
         }
     }
 
@@ -39,6 +46,15 @@ impl<'a> Lexer<'a> {
         self.cursor.start = self.cursor.current;
 
         let Some(byte) = self.cursor.peek() else {
+            if self.interp_depth > 0 {
+                self.interp_depth = 0;
+                return Token {
+                    kind: TokenKind::Error,
+                    lexeme: "Unterminated string literal",
+                    line,
+                    column,
+                };
+            }
             return Token {
                 kind: TokenKind::Eof,
                 lexeme: self.cursor.slice_from_start(),
@@ -84,36 +100,53 @@ impl<'a> Lexer<'a> {
         }
 
         if byte.is_ascii_digit() {
-            return match number::scan_number(&mut self.cursor) {
-                Ok(kind) => Token {
-                    kind,
-                    lexeme: self.cursor.slice_from_start(),
-                    line,
-                    column,
-                },
-                Err(message) => Token {
-                    kind: TokenKind::Error,
-                    lexeme: message,
-                    line,
-                    column,
-                },
-            };
+            let result = number::scan_number(&mut self.cursor);
+            return self.finish_scan(result, line, column);
         }
 
         if byte == b'"' || byte == b'\'' {
-            return match string::scan_string(&mut self.cursor) {
-                Ok(kind) => Token {
-                    kind,
-                    lexeme: self.cursor.slice_from_start(),
-                    line,
-                    column,
-                },
-                Err(message) => Token {
-                    kind: TokenKind::Error,
-                    lexeme: message,
-                    line,
-                    column,
-                },
+            let result = self.scan_string();
+            return self.finish_scan(result, line, column);
+        }
+
+        if byte == b'{' {
+            if self.interp_depth > 0 {
+                let idx = self.interp_depth - 1;
+                self.brace_counters[idx] = self.brace_counters[idx].saturating_add(1);
+            }
+            self.cursor.advance_byte();
+            return Token {
+                kind: TokenKind::LBrace,
+                lexeme: self.cursor.slice_from_start(),
+                line,
+                column,
+            };
+        }
+
+        if byte == b'}' {
+            if self.interp_depth > 0 {
+                let idx = self.interp_depth - 1;
+                if self.brace_counters[idx] > 0 {
+                    self.brace_counters[idx] -= 1;
+                    self.cursor.advance_byte();
+                    return Token {
+                        kind: TokenKind::RBrace,
+                        lexeme: self.cursor.slice_from_start(),
+                        line,
+                        column,
+                    };
+                }
+                self.cursor.advance_byte();
+                let is_triple = self.interp_is_triple[idx];
+                let result = self.scan_double_quoted_segment(false, is_triple);
+                return self.finish_scan(result, line, column);
+            }
+            self.cursor.advance_byte();
+            return Token {
+                kind: TokenKind::RBrace,
+                lexeme: self.cursor.slice_from_start(),
+                line,
+                column,
             };
         }
 
@@ -153,6 +186,28 @@ impl<'a> Lexer<'a> {
 
     pub fn set_skip_newlines(&mut self, skip: bool) {
         self.skip_newlines = skip;
+    }
+
+    fn finish_scan(
+        &self,
+        result: Result<TokenKind, &'static str>,
+        line: u32,
+        column: u32,
+    ) -> Token<'a> {
+        match result {
+            Ok(kind) => Token {
+                kind,
+                lexeme: self.cursor.slice_from_start(),
+                line,
+                column,
+            },
+            Err(message) => Token {
+                kind: TokenKind::Error,
+                lexeme: message,
+                line,
+                column,
+            },
+        }
     }
 
     fn skip_trivia(&mut self) -> Result<(), (&'static str, u32, u32)> {

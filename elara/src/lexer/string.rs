@@ -1,49 +1,86 @@
 use super::cursor::Cursor;
 use super::token::TokenKind;
+use super::{ELARA_MAX_INTERP_DEPTH, Lexer};
 
-pub(crate) fn scan_string(cursor: &mut Cursor) -> Result<TokenKind, &'static str> {
-    if cursor.peek() == Some(b'\'') {
-        return scan_single_quoted_string(cursor);
-    }
+impl<'a> Lexer<'a> {
+    pub(super) fn scan_string(&mut self) -> Result<TokenKind, &'static str> {
+        if self.cursor.peek() == Some(b'\'') {
+            return scan_single_quoted_string(&mut self.cursor);
+        }
 
-    let is_triple = cursor.peek() == Some(b'"')
-        && cursor.peek_next() == Some(b'"')
-        && cursor.peek_at(2) == Some(b'"');
+        let is_triple = self.cursor.peek() == Some(b'"')
+            && self.cursor.peek_next() == Some(b'"')
+            && self.cursor.peek_at(2) == Some(b'"');
 
-    if is_triple {
-        cursor.advance_byte();
-        cursor.advance_byte();
-        cursor.advance_byte();
-    } else {
-        cursor.advance_byte();
-    }
-
-    while let Some(byte) = cursor.peek() {
         if is_triple {
-            if byte == b'"' && cursor.peek_next() == Some(b'"') && cursor.peek_at(2) == Some(b'"') {
-                cursor.advance_byte();
-                cursor.advance_byte();
-                cursor.advance_byte();
-                return Ok(TokenKind::String);
-            }
-        } else if byte == b'"' {
-            cursor.advance_byte();
-            return Ok(TokenKind::String);
-        }
-
-        if !is_triple && byte == b'\n' {
-            return Err("Unterminated string literal");
-        }
-
-        if byte == b'\\' {
-            cursor.advance_byte();
-            validate_escape(cursor)?;
+            self.cursor.advance_byte();
+            self.cursor.advance_byte();
+            self.cursor.advance_byte();
         } else {
-            cursor.advance_byte();
+            self.cursor.advance_byte();
         }
+
+        self.scan_double_quoted_segment(true, is_triple)
     }
 
-    Err("Unterminated string literal")
+    pub(super) fn scan_double_quoted_segment(
+        &mut self,
+        is_start: bool,
+        is_triple: bool,
+    ) -> Result<TokenKind, &'static str> {
+        while let Some(byte) = self.cursor.peek() {
+            if is_triple {
+                if byte == b'"'
+                    && self.cursor.peek_next() == Some(b'"')
+                    && self.cursor.peek_at(2) == Some(b'"')
+                {
+                    self.cursor.advance_byte();
+                    self.cursor.advance_byte();
+                    self.cursor.advance_byte();
+                    return if is_start {
+                        Ok(TokenKind::String)
+                    } else {
+                        self.interp_depth -= 1;
+                        Ok(TokenKind::InterpEnd)
+                    };
+                }
+            } else if byte == b'"' {
+                self.cursor.advance_byte();
+                return if is_start {
+                    Ok(TokenKind::String)
+                } else {
+                    self.interp_depth -= 1;
+                    Ok(TokenKind::InterpEnd)
+                };
+            } else if byte == b'\n' {
+                return Err("Unterminated string literal");
+            }
+
+            if byte == b'{' {
+                self.cursor.advance_byte();
+                if is_start {
+                    if self.interp_depth >= ELARA_MAX_INTERP_DEPTH {
+                        return Err("Maximum string interpolation depth (16) exceeded");
+                    }
+                    self.brace_counters[self.interp_depth] = 0;
+                    self.interp_is_triple[self.interp_depth] = is_triple;
+                    self.interp_depth += 1;
+                    return Ok(TokenKind::InterpStart);
+                }
+                self.brace_counters[self.interp_depth - 1] = 0;
+                return Ok(TokenKind::InterpMid);
+            }
+
+            if byte == b'\\' {
+                self.cursor.advance_byte();
+                validate_escape(&mut self.cursor)?;
+            } else {
+                self.cursor.advance_byte();
+            }
+        }
+
+        Err("Unterminated string literal")
+    }
 }
 
 fn scan_single_quoted_string(cursor: &mut Cursor) -> Result<TokenKind, &'static str> {
