@@ -1,6 +1,7 @@
 use elara::ast::{
-    AssignOp, BindingKind, DeferBody, ElseBranch, ExportItem, ExprKind, FnBody, ImportKind,
-    Literal, MatchArmBody, Module, PatternKind, StmtKind, TypeDef, TypeExprKind,
+    AssignOp, BindingKind, DeferBody, ElseBranch, EnumPatternPayload, ExportItem, ExprKind, FnBody,
+    ImportKind, Literal, MatchArmBody, Module, PatternKind, StmtKind, TypeDef, TypeExpr,
+    TypeExprKind,
 };
 use elara::parser::{Parser, parse_module};
 use elara::status::ElaraStatus;
@@ -390,6 +391,274 @@ fn parser_builds_statements_blocks_types_patterns_and_expressions() {
         _ => panic!("expected let"),
     }
 
+    let module = parse_ok(
+        "type MaybePair = (int, string)?\ntype Tuple1 = (int,)\ntype Unit = ()\ntype Group = (int)\ntype Nested = (int, (string, bool))\ntype Box = struct { value: (int, string)?, pair: (int,) }\nfn f(x: int?) -> (int, string)? { return nil }\n",
+    );
+    assert_eq!(module.statements.len(), 7);
+    match &module.statements[0].kind {
+        StmtKind::Type(decl) => match &decl.def {
+            TypeDef::Alias(TypeExpr {
+                kind: TypeExprKind::Optional(inner),
+                ..
+            }) => match &inner.kind {
+                TypeExprKind::Tuple(elements) => {
+                    assert_eq!(elements.len(), 2);
+                    assert_eq!(elements[0].kind, TypeExprKind::Named("int".to_string()));
+                    assert_eq!(elements[1].kind, TypeExprKind::Named("string".to_string()));
+                }
+                _ => panic!("expected tuple"),
+            },
+            _ => panic!("expected optional tuple alias"),
+        },
+        _ => panic!("expected type"),
+    }
+    match &module.statements[1].kind {
+        StmtKind::Type(decl) => match &decl.def {
+            TypeDef::Alias(TypeExpr {
+                kind: TypeExprKind::Tuple(elements),
+                ..
+            }) => {
+                assert_eq!(elements.len(), 1);
+                assert_eq!(elements[0].kind, TypeExprKind::Named("int".to_string()));
+            }
+            _ => panic!("expected one-tuple type"),
+        },
+        _ => panic!("expected type"),
+    }
+    match &module.statements[2].kind {
+        StmtKind::Type(decl) => match &decl.def {
+            TypeDef::Alias(TypeExpr {
+                kind: TypeExprKind::Tuple(elements),
+                ..
+            }) => assert!(elements.is_empty()),
+            _ => panic!("expected unit tuple type"),
+        },
+        _ => panic!("expected type"),
+    }
+    match &module.statements[3].kind {
+        StmtKind::Type(decl) => match &decl.def {
+            TypeDef::Alias(TypeExpr {
+                kind: TypeExprKind::Named(name),
+                ..
+            }) => assert_eq!(name, "int"),
+            _ => panic!("expected grouping to normalize to named type"),
+        },
+        _ => panic!("expected type"),
+    }
+    match &module.statements[4].kind {
+        StmtKind::Type(decl) => match &decl.def {
+            TypeDef::Alias(TypeExpr {
+                kind: TypeExprKind::Tuple(elements),
+                ..
+            }) => {
+                assert_eq!(elements.len(), 2);
+                assert_eq!(elements[0].kind, TypeExprKind::Named("int".to_string()));
+                match &elements[1].kind {
+                    TypeExprKind::Tuple(inner) => {
+                        assert_eq!(inner.len(), 2);
+                        assert_eq!(inner[0].kind, TypeExprKind::Named("string".to_string()));
+                        assert_eq!(inner[1].kind, TypeExprKind::Named("bool".to_string()));
+                    }
+                    _ => panic!("expected nested tuple"),
+                }
+            }
+            _ => panic!("expected nested tuple"),
+        },
+        _ => panic!("expected type"),
+    }
+    match &module.statements[5].kind {
+        StmtKind::Type(decl) => match &decl.def {
+            TypeDef::Struct(fields) => {
+                assert_eq!(fields.len(), 2);
+                match &fields[0].ty.kind {
+                    TypeExprKind::Optional(inner) => {
+                        assert!(matches!(inner.kind, TypeExprKind::Tuple(_)));
+                    }
+                    _ => panic!("expected optional tuple field"),
+                }
+                assert!(matches!(fields[1].ty.kind, TypeExprKind::Tuple(_)));
+            }
+            _ => panic!("expected struct"),
+        },
+        _ => panic!("expected type"),
+    }
+    match &module.statements[6].kind {
+        StmtKind::Fn(func) => {
+            assert!(matches!(
+                func.params.params[0].ty.as_ref().unwrap().kind,
+                TypeExprKind::Optional(_)
+            ));
+            match &func.return_type.as_ref().unwrap().kind {
+                TypeExprKind::Optional(inner) => {
+                    assert!(matches!(inner.kind, TypeExprKind::Tuple(_)));
+                }
+                _ => panic!("expected optional tuple return"),
+            }
+        }
+        _ => panic!("expected function"),
+    }
+
+    let module = parse_ok(
+        "let maybe: int? = nil\nlet (a: int, b) = (1, 2)\nlet [first, second, ..rest] = items\nlet [only, ..] = items\nlet Point { x, y: (px, py), .. } = point\nlet Shape.Circle(radius) = shape\nlet Shape.Rect { width, height } = shape\nlet Shape.Empty = shape\nmatch value {\n    -1 => 1,\n    nil | false => 2,\n    (x, y) | (y, x) => 3,\n    typed: int => typed,\n    _ => 4,\n}\n",
+    );
+    assert_eq!(module.statements.len(), 9);
+    match &module.statements[0].kind {
+        StmtKind::Var(var) => {
+            assert!(matches!(
+                var.type_ann.as_ref().unwrap().kind,
+                TypeExprKind::Optional(_)
+            ));
+            assert_eq!(
+                var.pattern.kind,
+                PatternKind::Ident {
+                    name: "maybe".to_string(),
+                    ty: None,
+                }
+            );
+        }
+        _ => panic!("expected let"),
+    }
+    match &module.statements[1].kind {
+        StmtKind::Var(var) => match &var.pattern.kind {
+            PatternKind::Tuple(elements) => {
+                assert_eq!(elements.len(), 2);
+                match &elements[0].kind {
+                    PatternKind::Ident { name, ty } => {
+                        assert_eq!(name, "a");
+                        assert_eq!(
+                            ty.as_ref().unwrap().kind,
+                            TypeExprKind::Named("int".to_string())
+                        );
+                    }
+                    _ => panic!("expected typed ident pattern"),
+                }
+                assert_eq!(
+                    elements[1].kind,
+                    PatternKind::Ident {
+                        name: "b".to_string(),
+                        ty: None,
+                    }
+                );
+            }
+            _ => panic!("expected tuple pattern"),
+        },
+        _ => panic!("expected let"),
+    }
+    match &module.statements[2].kind {
+        StmtKind::Var(var) => match &var.pattern.kind {
+            PatternKind::Array { elements, rest } => {
+                assert_eq!(elements.len(), 2);
+                assert_eq!(rest.as_ref().unwrap().as_deref(), Some("rest"));
+            }
+            _ => panic!("expected array pattern"),
+        },
+        _ => panic!("expected let"),
+    }
+    match &module.statements[3].kind {
+        StmtKind::Var(var) => match &var.pattern.kind {
+            PatternKind::Array { elements, rest } => {
+                assert_eq!(elements.len(), 1);
+                assert_eq!(rest.as_ref().unwrap().as_deref(), None);
+            }
+            _ => panic!("expected array pattern"),
+        },
+        _ => panic!("expected let"),
+    }
+    match &module.statements[4].kind {
+        StmtKind::Var(var) => match &var.pattern.kind {
+            PatternKind::Struct {
+                name,
+                fields,
+                has_rest,
+            } => {
+                assert_eq!(name, "Point");
+                assert_eq!(fields.len(), 2);
+                assert_eq!(fields[0].name, "x");
+                assert!(matches!(fields[0].pattern.kind, PatternKind::Ident { .. }));
+                assert_eq!(fields[1].name, "y");
+                assert!(matches!(fields[1].pattern.kind, PatternKind::Tuple(_)));
+                assert!(*has_rest);
+            }
+            _ => panic!("expected struct pattern"),
+        },
+        _ => panic!("expected let"),
+    }
+    match &module.statements[5].kind {
+        StmtKind::Var(var) => match &var.pattern.kind {
+            PatternKind::Enum {
+                type_name,
+                variant,
+                payload,
+            } => {
+                assert_eq!(type_name, "Shape");
+                assert_eq!(variant, "Circle");
+                assert!(
+                    matches!(payload, EnumPatternPayload::Tuple(patterns) if patterns.len() == 1)
+                );
+            }
+            _ => panic!("expected enum pattern"),
+        },
+        _ => panic!("expected let"),
+    }
+    match &module.statements[6].kind {
+        StmtKind::Var(var) => match &var.pattern.kind {
+            PatternKind::Enum {
+                type_name,
+                variant,
+                payload,
+            } => {
+                assert_eq!(type_name, "Shape");
+                assert_eq!(variant, "Rect");
+                assert!(
+                    matches!(payload, EnumPatternPayload::Struct { fields, .. } if fields.len() == 2)
+                );
+            }
+            _ => panic!("expected enum struct pattern"),
+        },
+        _ => panic!("expected let"),
+    }
+    match &module.statements[7].kind {
+        StmtKind::Var(var) => match &var.pattern.kind {
+            PatternKind::Enum {
+                type_name,
+                variant,
+                payload,
+            } => {
+                assert_eq!(type_name, "Shape");
+                assert_eq!(variant, "Empty");
+                assert!(matches!(payload, EnumPatternPayload::Unit));
+            }
+            _ => panic!("expected unit enum pattern"),
+        },
+        _ => panic!("expected let"),
+    }
+    match &module.statements[8].kind {
+        StmtKind::Match(match_expr) => {
+            assert_eq!(match_expr.arms.len(), 5);
+            assert_eq!(
+                match_expr.arms[0].pattern.kind,
+                PatternKind::Literal(Literal::Int(-1))
+            );
+            match &match_expr.arms[1].pattern.kind {
+                PatternKind::Or(alternatives) => assert_eq!(alternatives.len(), 2),
+                _ => panic!("expected alternative pattern"),
+            }
+            match &match_expr.arms[2].pattern.kind {
+                PatternKind::Or(alternatives) => assert_eq!(alternatives.len(), 2),
+                _ => panic!("expected tuple alternatives"),
+            }
+            match &match_expr.arms[3].pattern.kind {
+                PatternKind::Ident { name, ty } => {
+                    assert_eq!(name, "typed");
+                    assert!(matches!(ty.as_ref().unwrap().kind, TypeExprKind::Named(_)));
+                }
+                _ => panic!("expected typed ident pattern"),
+            }
+            assert_eq!(match_expr.arms[4].pattern.kind, PatternKind::Wildcard);
+        }
+        _ => panic!("expected match"),
+    }
+
     let module = parse_ok("\nlet x = 1\n");
     assert_eq!(module.statements[0].span.line, 2);
     assert_eq!(module.statements[0].span.column, 1);
@@ -399,4 +668,24 @@ fn parser_builds_statements_blocks_types_patterns_and_expressions() {
     assert_eq!(error.status, ElaraStatus::ErrSyntax);
     assert!(error.message.contains("expected pattern"));
     assert!(error.message.contains("found '='"));
+}
+
+#[test]
+fn parser_rejects_alternative_patterns_binding_different_names() {
+    let error = parse_module("match value { a | b => 1 }").unwrap_err();
+    assert_eq!(error.status, ElaraStatus::ErrSyntax);
+    assert_eq!(
+        error.message,
+        "Alternative patterns must bind the same names"
+    );
+
+    let error = parse_module("let (a, b) | (a, c) = pair").unwrap_err();
+    assert_eq!(error.status, ElaraStatus::ErrSyntax);
+    assert_eq!(
+        error.message,
+        "Alternative patterns must bind the same names"
+    );
+
+    let module = parse_ok("match value { (a, b) | (b, a) => 1 }");
+    assert_eq!(module.statements.len(), 1);
 }

@@ -5,11 +5,71 @@ use super::{ParseError, Parser};
 
 impl<'a> Parser<'a> {
     pub(super) fn parse_type_expr(&mut self) -> Result<TypeExpr, ParseError> {
-        let token = self.expect(TokenKind::Ident, "type name")?;
-        let span = self.span_of(&token);
+        let mut ty = self.parse_type_atom()?;
+        while self.eat(TokenKind::Question) {
+            let end = self.previous;
+            let span = ty.span.merge(self.span_of(&end));
+            ty = TypeExpr {
+                kind: TypeExprKind::Optional(Box::new(ty)),
+                span,
+            };
+        }
+        Ok(ty)
+    }
+
+    fn parse_type_atom(&mut self) -> Result<TypeExpr, ParseError> {
+        if self.check(TokenKind::LParen) {
+            self.parse_tuple_type()
+        } else {
+            let token = self.expect(TokenKind::Ident, "type name")?;
+            let span = self.span_of(&token);
+            Ok(TypeExpr {
+                kind: TypeExprKind::Named(token.lexeme.to_string()),
+                span,
+            })
+        }
+    }
+
+    fn parse_tuple_type(&mut self) -> Result<TypeExpr, ParseError> {
+        let start = self.expect(TokenKind::LParen, "'('")?;
+        self.skip_newlines();
+
+        if self.check(TokenKind::RParen) {
+            let end = self.advance();
+            return Ok(TypeExpr {
+                kind: TypeExprKind::Tuple(Vec::new()),
+                span: self.span_from_tokens(&start, &end),
+            });
+        }
+
+        let first = self.parse_type_expr()?;
+        self.skip_newlines();
+        if !self.eat(TokenKind::Comma) {
+            let end = self.expect(TokenKind::RParen, "')'")?;
+            return Ok(TypeExpr {
+                kind: first.kind,
+                span: self.span_from_tokens(&start, &end),
+            });
+        }
+
+        self.skip_newlines();
+        let mut elements = vec![first];
+        while !self.check(TokenKind::RParen) {
+            if self.check(TokenKind::Eof) {
+                return Err(self.syntax_error("')'"));
+            }
+            elements.push(self.parse_type_expr()?);
+            self.skip_newlines();
+            if !self.eat(TokenKind::Comma) {
+                break;
+            }
+            self.skip_newlines();
+        }
+
+        let end = self.expect(TokenKind::RParen, "')'")?;
         Ok(TypeExpr {
-            kind: TypeExprKind::Named(token.lexeme.to_string()),
-            span,
+            kind: TypeExprKind::Tuple(elements),
+            span: self.span_from_tokens(&start, &end),
         })
     }
 

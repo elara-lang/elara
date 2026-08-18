@@ -130,7 +130,7 @@ impl<'a> Parser<'a> {
             BindingKind::Const => self.expect(TokenKind::KwConst, "'const'")?,
         };
 
-        let pattern = if kind == BindingKind::Const {
+        let mut pattern = if kind == BindingKind::Const {
             let token = self.expect_ident("constant name")?;
             let span = self.span_of(&token);
             Pattern {
@@ -144,11 +144,19 @@ impl<'a> Parser<'a> {
             self.parse_pattern()?
         };
 
-        let type_ann = if self.eat(TokenKind::Colon) {
+        let mut type_ann = if self.eat(TokenKind::Colon) {
             Some(self.parse_type_expr()?)
         } else {
             None
         };
+
+        if type_ann.is_none() {
+            if let PatternKind::Ident { ty, .. } = &mut pattern.kind {
+                if let Some(inner) = ty.take() {
+                    type_ann = Some(inner);
+                }
+            }
+        }
 
         let init = if self.eat(TokenKind::Assign) {
             self.skip_newlines();
