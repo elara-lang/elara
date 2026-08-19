@@ -1,10 +1,151 @@
-use crate::ast::{AssignOp, Expr, ExprKind, FnLiteral, Literal};
+use crate::ast::{Arg, AssignOp, BinaryOp, Expr, ExprKind, FnLiteral, Literal, UnaryOp};
 use crate::lexer::{Token, TokenKind, unescape_string};
 
 use super::{ParseError, Parser};
 
+const EXPR_MIN_BP: u8 = 10;
+const PREFIX_BP: u8 = 160;
+const RANGE_BP: u8 = 120;
+
 impl<'a> Parser<'a> {
     pub(super) fn parse_expression(&mut self) -> Result<Expr, ParseError> {
+        self.parse_bp(EXPR_MIN_BP)
+    }
+
+    fn parse_bp(&mut self, min_bp: u8) -> Result<Expr, ParseError> {
+        let mut lhs = self.parse_prefix()?;
+
+        loop {
+            let kind = self.current.kind;
+
+            if assign_op(kind).is_some() {
+                break;
+            }
+
+            if matches!(
+                kind,
+                TokenKind::LParen | TokenKind::LBracket | TokenKind::Dot
+            ) {
+                let (lbp, _) = kind.binding_power();
+                if lbp <= min_bp {
+                    break;
+                }
+                lhs = self.parse_postfix(lhs)?;
+                continue;
+            }
+
+            if kind == TokenKind::Question {
+                let (lbp, rbp) = kind.binding_power();
+                if lbp <= min_bp {
+                    break;
+                }
+                self.advance();
+                self.skip_newlines();
+                let then_expr = self.parse_bp(EXPR_MIN_BP)?;
+                self.skip_newlines();
+                self.expect(TokenKind::Colon, "':'")?;
+                self.skip_newlines();
+                let else_expr = self.parse_bp(rbp)?;
+                let span = lhs.span.merge(else_expr.span);
+                lhs = Expr {
+                    kind: ExprKind::Ternary {
+                        condition: Box::new(lhs),
+                        then_expr: Box::new(then_expr),
+                        else_expr: Box::new(else_expr),
+                    },
+                    span,
+                };
+                continue;
+            }
+
+            if matches!(kind, TokenKind::DotDot | TokenKind::DotDotEq) {
+                let (lbp, rbp) = kind.binding_power();
+                if lbp <= min_bp {
+                    break;
+                }
+                let op_token = self.advance();
+                let inclusive = op_token.kind == TokenKind::DotDotEq;
+                self.skip_newlines();
+                let end = self.parse_bp(rbp)?;
+                let mut end_span = end.span;
+                let step = if self.check(TokenKind::Colon) {
+                    self.advance();
+                    self.skip_newlines();
+                    let step = self.parse_bp(RANGE_BP)?;
+                    end_span = step.span;
+                    Some(Box::new(step))
+                } else {
+                    None
+                };
+                if matches!(self.current.kind, TokenKind::DotDot | TokenKind::DotDotEq) {
+                    return Err(self.syntax_error("non-associative range operator"));
+                }
+                let span = lhs.span.merge(end_span);
+                lhs = Expr {
+                    kind: ExprKind::Range {
+                        start: Box::new(lhs),
+                        end: Box::new(end),
+                        inclusive,
+                        step,
+                    },
+                    span,
+                };
+                continue;
+            }
+
+            let Some(op) = binary_op(kind) else {
+                break;
+            };
+            let (lbp, rbp) = kind.binding_power();
+            if lbp <= min_bp {
+                break;
+            }
+            self.advance();
+            self.skip_newlines();
+            let rhs = self.parse_bp(rbp)?;
+            let span = lhs.span.merge(rhs.span);
+            lhs = Expr {
+                kind: ExprKind::Binary {
+                    op,
+                    left: Box::new(lhs),
+                    right: Box::new(rhs),
+                },
+                span,
+            };
+        }
+
+        Ok(lhs)
+    }
+
+    fn parse_prefix(&mut self) -> Result<Expr, ParseError> {
+        let start = self.current;
+        if let Some(op) = prefix_op(start.kind) {
+            self.advance();
+            let operand = self.parse_bp(PREFIX_BP)?;
+            let span = self.span_of(&start).merge(operand.span);
+            return Ok(Expr {
+                kind: ExprKind::Unary {
+                    op,
+                    expr: Box::new(operand),
+                },
+                span,
+            });
+        }
+
+        if start.kind == TokenKind::KwYield {
+            self.advance();
+            let value = if self.is_yield_end() {
+                None
+            } else {
+                Some(Box::new(self.parse_bp(EXPR_MIN_BP)?))
+            };
+            let end = self.previous;
+            return Ok(Expr {
+                kind: ExprKind::Yield(value),
+                span: self.span_from_tokens(&start, &end),
+            });
+        }
+
         self.parse_primary()
     }
 
@@ -55,6 +196,7 @@ impl<'a> Parser<'a> {
                 })
             }
             TokenKind::LParen => self.parse_paren_expr(),
+            TokenKind::LBracket => self.parse_array_literal(),
             TokenKind::KwIf => {
                 let if_expr = self.parse_if_expr()?;
                 let span = if_expr.span;
@@ -93,21 +235,108 @@ impl<'a> Parser<'a> {
                     span,
                 })
             }
-            TokenKind::KwYield => {
-                self.advance();
-                let value = if self.is_yield_end() {
-                    None
-                } else {
-                    Some(Box::new(self.parse_expression()?))
-                };
-                let end = self.previous;
-                Ok(Expr {
-                    kind: ExprKind::Yield(value),
-                    span: self.span_from_tokens(&start, &end),
-                })
-            }
             _ => Err(self.syntax_error("expression")),
         }
+    }
+
+    fn parse_postfix(&mut self, object: Expr) -> Result<Expr, ParseError> {
+        match self.current.kind {
+            TokenKind::LParen => {
+                self.advance();
+                let args = self.parse_call_args()?;
+                let end = self.previous;
+                let span = object.span.merge(self.span_of(&end));
+                Ok(Expr {
+                    kind: ExprKind::Call {
+                        callee: Box::new(object),
+                        args,
+                    },
+                    span,
+                })
+            }
+            TokenKind::LBracket => {
+                self.advance();
+                self.skip_newlines();
+                let index = self.parse_expression()?;
+                self.skip_newlines();
+                let end = self.expect(TokenKind::RBracket, "']'")?;
+                let span = object.span.merge(self.span_of(&end));
+                Ok(Expr {
+                    kind: ExprKind::Index {
+                        object: Box::new(object),
+                        index: Box::new(index),
+                    },
+                    span,
+                })
+            }
+            TokenKind::Dot => {
+                self.advance();
+                let name = self.expect_ident("field name")?;
+                let span = object.span.merge(self.span_of(&name));
+                Ok(Expr {
+                    kind: ExprKind::Field {
+                        object: Box::new(object),
+                        name: name.lexeme.to_string(),
+                    },
+                    span,
+                })
+            }
+            _ => Err(self.syntax_error("postfix operator")),
+        }
+    }
+
+    fn parse_call_args(&mut self) -> Result<Vec<Arg>, ParseError> {
+        let mut args = Vec::new();
+        self.skip_newlines();
+        while !self.check(TokenKind::RParen) {
+            if self.check(TokenKind::Eof) {
+                return Err(self.syntax_error("')'"));
+            }
+            let expr = self.parse_expression()?;
+            let span = expr.span;
+            args.push(Arg {
+                expr,
+                spread: false,
+                span,
+            });
+            self.skip_newlines();
+            if self.eat(TokenKind::Comma) {
+                self.skip_newlines();
+            } else {
+                break;
+            }
+        }
+        self.expect(TokenKind::RParen, "')'")?;
+        Ok(args)
+    }
+
+    fn parse_array_literal(&mut self) -> Result<Expr, ParseError> {
+        let start = self.expect(TokenKind::LBracket, "'['")?;
+        let mut args = Vec::new();
+        self.skip_newlines();
+        while !self.check(TokenKind::RBracket) {
+            if self.check(TokenKind::Eof) {
+                return Err(self.syntax_error("']'"));
+            }
+            let expr = self.parse_expression()?;
+            let span = expr.span;
+            args.push(Arg {
+                expr,
+                spread: false,
+                span,
+            });
+            self.skip_newlines();
+            if self.eat(TokenKind::Comma) {
+                self.skip_newlines();
+            } else {
+                break;
+            }
+        }
+        let end = self.expect(TokenKind::RBracket, "']'")?;
+        Ok(Expr {
+            kind: ExprKind::Array(args),
+            span: self.span_from_tokens(&start, &end),
+        })
     }
 
     fn parse_paren_expr(&mut self) -> Result<Expr, ParseError> {
@@ -240,6 +469,43 @@ pub(super) fn assign_op(kind: TokenKind) -> Option<AssignOp> {
         TokenKind::CaretAssign => Some(AssignOp::BitXorAssign),
         TokenKind::ShlAssign => Some(AssignOp::ShlAssign),
         TokenKind::ShrAssign => Some(AssignOp::ShrAssign),
+        _ => None,
+    }
+}
+
+fn binary_op(kind: TokenKind) -> Option<BinaryOp> {
+    match kind {
+        TokenKind::Plus => Some(BinaryOp::Add),
+        TokenKind::Minus => Some(BinaryOp::Sub),
+        TokenKind::Star => Some(BinaryOp::Mul),
+        TokenKind::Slash => Some(BinaryOp::Div),
+        TokenKind::Percent => Some(BinaryOp::Mod),
+        TokenKind::StarStar => Some(BinaryOp::Pow),
+        TokenKind::Eq => Some(BinaryOp::Eq),
+        TokenKind::Ne => Some(BinaryOp::Ne),
+        TokenKind::Lt => Some(BinaryOp::Lt),
+        TokenKind::Le => Some(BinaryOp::Le),
+        TokenKind::Gt => Some(BinaryOp::Gt),
+        TokenKind::Ge => Some(BinaryOp::Ge),
+        TokenKind::KwIn => Some(BinaryOp::In),
+        TokenKind::Amp => Some(BinaryOp::BitAnd),
+        TokenKind::Pipe => Some(BinaryOp::BitOr),
+        TokenKind::Caret => Some(BinaryOp::BitXor),
+        TokenKind::Shl => Some(BinaryOp::Shl),
+        TokenKind::Shr => Some(BinaryOp::Shr),
+        TokenKind::KwAnd => Some(BinaryOp::And),
+        TokenKind::KwOr => Some(BinaryOp::Or),
+        TokenKind::QuestionQuestion => Some(BinaryOp::NullCoalesce),
+        _ => None,
+    }
+}
+
+fn prefix_op(kind: TokenKind) -> Option<UnaryOp> {
+    match kind {
+        TokenKind::Minus => Some(UnaryOp::Neg),
+        TokenKind::KwNot => Some(UnaryOp::Not),
+        TokenKind::Tilde => Some(UnaryOp::BitNot),
+        TokenKind::Hash => Some(UnaryOp::Len),
         _ => None,
     }
 }
