@@ -52,6 +52,18 @@ pub struct Block {
     pub span: Span,
 }
 
+impl Block {
+    pub fn value_expression(&self) -> Option<&Expr> {
+        match self.statements.last()? {
+            Stmt {
+                kind: StmtKind::Expr(expr_stmt),
+                ..
+            } if !expr_stmt.has_semicolon => Some(&expr_stmt.expr),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BindingKind {
     Let,
