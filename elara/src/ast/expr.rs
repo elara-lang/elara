@@ -151,6 +151,11 @@ pub enum ExprKind {
         type_name: String,
         fields: Vec<StructFieldInit>,
     },
+    EnumConstructor {
+        type_name: String,
+        variant: String,
+        args: Vec<Arg>,
+    },
     Function(Box<FnLiteral>),
     If(Box<IfExpr>),
     Match(Box<MatchExpr>),

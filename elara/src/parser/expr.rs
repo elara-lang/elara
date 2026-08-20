@@ -1,6 +1,6 @@
 use crate::ast::{
-    Arg, AssignOp, BinaryOp, Expr, ExprKind, FnLiteral, Literal, MapEntry, MapKey, StructFieldInit,
-    UnaryOp,
+    Arg, AssignOp, BinaryOp, Expr, ExprKind, FnLiteral, InterpPart, Literal, MapEntry, MapKey,
+    StructFieldInit, UnaryOp,
 };
 use crate::lexer::{Token, TokenKind, unescape_string};
 
@@ -12,11 +12,21 @@ const RANGE_BP: u8 = 120;
 
 impl<'a> Parser<'a> {
     pub(super) fn parse_expression(&mut self) -> Result<Expr, ParseError> {
-        self.parse_bp(EXPR_MIN_BP)
+        self.parse_bp(EXPR_MIN_BP, false, true)
     }
 
-    fn parse_bp(&mut self, min_bp: u8) -> Result<Expr, ParseError> {
+    pub(super) fn parse_for_iterable(&mut self) -> Result<Expr, ParseError> {
+        self.parse_bp(EXPR_MIN_BP, true, true)
+    }
+
+    fn parse_bp(
+        &mut self,
+        min_bp: u8,
+        allow_range: bool,
+        allow_method_colon: bool,
+    ) -> Result<Expr, ParseError> {
         let mut lhs = self.parse_prefix()?;
+        let mut range_built = false;
 
         loop {
             let kind = self.current.kind;
@@ -25,10 +35,21 @@ impl<'a> Parser<'a> {
                 break;
             }
 
-            if matches!(
+            if range_built && allow_range && self.operator_continues_range(kind, allow_method_colon)
+            {
+                return Err(self.exact_error(
+                    &self.current,
+                    "Range expression is only valid in a for loop",
+                ));
+            }
+
+            let postfix = matches!(
                 kind,
                 TokenKind::LParen | TokenKind::LBracket | TokenKind::Dot
-            ) {
+            ) || (kind == TokenKind::Colon
+                && allow_method_colon
+                && self.is_method_call_start());
+            if postfix {
                 let (lbp, _) = kind.binding_power();
                 if lbp <= min_bp {
                     break;
@@ -44,11 +65,18 @@ impl<'a> Parser<'a> {
                 }
                 self.advance();
                 self.skip_newlines();
-                let then_expr = self.parse_bp(EXPR_MIN_BP)?;
+                let checkpoint = self.clone();
+                let then_expr = match self.parse_bp(EXPR_MIN_BP, false, true) {
+                    Ok(expr) if self.check(TokenKind::Colon) => expr,
+                    _ => {
+                        *self = checkpoint;
+                        self.parse_bp(EXPR_MIN_BP, false, false)?
+                    }
+                };
                 self.skip_newlines();
                 self.expect(TokenKind::Colon, "':'")?;
                 self.skip_newlines();
-                let else_expr = self.parse_bp(rbp)?;
+                let else_expr = self.parse_bp(rbp, false, true)?;
                 let span = lhs.span.merge(else_expr.span);
                 lhs = Expr {
                     kind: ExprKind::Ternary {
@@ -67,14 +95,19 @@ impl<'a> Parser<'a> {
                     break;
                 }
                 let op_token = self.advance();
+                if !allow_range {
+                    return Err(
+                        self.exact_error(&op_token, "Range expression is only valid in a for loop")
+                    );
+                }
                 let inclusive = op_token.kind == TokenKind::DotDotEq;
                 self.skip_newlines();
-                let end = self.parse_bp(rbp)?;
+                let end = self.parse_bp(rbp, false, true)?;
                 let mut end_span = end.span;
                 let step = if self.check(TokenKind::Colon) {
                     self.advance();
                     self.skip_newlines();
-                    let step = self.parse_bp(RANGE_BP)?;
+                    let step = self.parse_bp(RANGE_BP, false, true)?;
                     end_span = step.span;
                     Some(Box::new(step))
                 } else {
@@ -93,6 +126,7 @@ impl<'a> Parser<'a> {
                     },
                     span,
                 };
+                range_built = true;
                 continue;
             }
 
@@ -105,7 +139,7 @@ impl<'a> Parser<'a> {
             }
             self.advance();
             self.skip_newlines();
-            let rhs = self.parse_bp(rbp)?;
+            let rhs = self.parse_bp(rbp, false, true)?;
             let span = lhs.span.merge(rhs.span);
             lhs = Expr {
                 kind: ExprKind::Binary {
@@ -120,11 +154,29 @@ impl<'a> Parser<'a> {
         Ok(lhs)
     }
 
+    fn operator_continues_range(&self, kind: TokenKind, allow_method_colon: bool) -> bool {
+        matches!(
+            kind,
+            TokenKind::LParen
+                | TokenKind::LBracket
+                | TokenKind::Dot
+                | TokenKind::Question
+                | TokenKind::DotDot
+                | TokenKind::DotDotEq
+        ) || binary_op(kind).is_some()
+            || (kind == TokenKind::Colon && allow_method_colon && self.is_method_call_start())
+    }
+
     fn parse_prefix(&mut self) -> Result<Expr, ParseError> {
         let start = self.current;
+        if start.kind == TokenKind::Ellipsis {
+            return Err(
+                self.exact_error(&start, "Spread is only valid in calls and array literals")
+            );
+        }
         if let Some(op) = prefix_op(start.kind) {
             self.advance();
-            let operand = self.parse_bp(PREFIX_BP)?;
+            let operand = self.parse_bp(PREFIX_BP, false, true)?;
             let span = self.span_of(&start).merge(operand.span);
             return Ok(Expr {
                 kind: ExprKind::Unary {
@@ -140,7 +192,7 @@ impl<'a> Parser<'a> {
             let value = if self.is_yield_end() {
                 None
             } else {
-                Some(Box::new(self.parse_bp(EXPR_MIN_BP)?))
+                Some(Box::new(self.parse_bp(EXPR_MIN_BP, false, true)?))
             };
             let end = self.previous;
             return Ok(Expr {
@@ -184,9 +236,21 @@ impl<'a> Parser<'a> {
             }
             TokenKind::Ident => {
                 let name = start.lexeme.to_string();
-                if self.is_struct_type(&name) && self.peek_next_kind() == Some(TokenKind::LBrace) {
-                    self.advance();
-                    return self.parse_struct_literal_body(&start, name);
+                if self.is_enum_type(&name) {
+                    if self.peek_next_kind() == Some(TokenKind::Dot) {
+                        self.advance();
+                        return self.parse_enum_constructor(&start, name);
+                    }
+                    return Err(self
+                        .exact_error(&start, &format!("Type '{name}' cannot be used as a value")));
+                }
+                if self.is_struct_type(&name) {
+                    if self.peek_next_kind() == Some(TokenKind::LBrace) {
+                        self.advance();
+                        return self.parse_struct_literal_body(&start, name);
+                    }
+                    return Err(self
+                        .exact_error(&start, &format!("Type '{name}' cannot be used as a value")));
                 }
                 self.advance();
                 let span = self.span_of(&start);
@@ -203,6 +267,7 @@ impl<'a> Parser<'a> {
                     span,
                 })
             }
+            TokenKind::InterpStart => self.parse_interpolation(),
             TokenKind::LParen => self.parse_paren_expr(),
             TokenKind::LBracket => self.parse_array_literal(),
             TokenKind::LBrace => self.parse_map_literal(),
@@ -248,16 +313,55 @@ impl<'a> Parser<'a> {
         }
     }
 
+    fn parse_enum_constructor(
+        &mut self,
+        start: &Token<'a>,
+        type_name: String,
+    ) -> Result<Expr, ParseError> {
+        self.expect(TokenKind::Dot, "'.'")?;
+        let variant = self.expect_ident("enum variant")?;
+        let args = if self.eat(TokenKind::LParen) {
+            self.parse_argument_list(TokenKind::RParen, false)?
+        } else {
+            Vec::new()
+        };
+        let end = self.previous;
+        Ok(Expr {
+            kind: ExprKind::EnumConstructor {
+                type_name,
+                variant: variant.lexeme.to_string(),
+                args,
+            },
+            span: self.span_from_tokens(start, &end),
+        })
+    }
+
     fn parse_postfix(&mut self, object: Expr) -> Result<Expr, ParseError> {
         match self.current.kind {
             TokenKind::LParen => {
                 self.advance();
-                let args = self.parse_call_args()?;
+                let args = self.parse_argument_list(TokenKind::RParen, true)?;
                 let end = self.previous;
                 let span = object.span.merge(self.span_of(&end));
                 Ok(Expr {
                     kind: ExprKind::Call {
                         callee: Box::new(object),
+                        args,
+                    },
+                    span,
+                })
+            }
+            TokenKind::Colon => {
+                self.advance();
+                let name = self.expect_ident("method name")?;
+                self.expect(TokenKind::LParen, "'('")?;
+                let args = self.parse_argument_list(TokenKind::RParen, true)?;
+                let end = self.previous;
+                let span = object.span.merge(self.span_of(&end));
+                Ok(Expr {
+                    kind: ExprKind::MethodCall {
+                        object: Box::new(object),
+                        name: name.lexeme.to_string(),
                         args,
                     },
                     span,
@@ -294,19 +398,42 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_call_args(&mut self) -> Result<Vec<Arg>, ParseError> {
+    fn parse_argument_list(
+        &mut self,
+        end: TokenKind,
+        allow_spread: bool,
+    ) -> Result<Vec<Arg>, ParseError> {
+        let expected = if end == TokenKind::RParen {
+            "')'"
+        } else {
+            "']'"
+        };
         let mut args = Vec::new();
         self.skip_newlines();
-        while !self.check(TokenKind::RParen) {
+
+        while !self.check(end) {
             if self.check(TokenKind::Eof) {
-                return Err(self.syntax_error("')'"));
+                return Err(self.syntax_error(expected));
             }
+            let arg_start = self.current;
+            let spread = if self.check(TokenKind::Ellipsis) {
+                if !allow_spread {
+                    return Err(self.exact_error(
+                        &self.current,
+                        "Spread is only valid in calls and array literals",
+                    ));
+                }
+                self.advance();
+                true
+            } else {
+                false
+            };
             let expr = self.parse_expression()?;
-            let span = expr.span;
+            let end_token = self.previous;
             args.push(Arg {
                 expr,
-                spread: false,
-                span,
+                spread,
+                span: self.span_from_tokens(&arg_start, &end_token),
             });
             self.skip_newlines();
             if self.eat(TokenKind::Comma) {
@@ -315,33 +442,15 @@ impl<'a> Parser<'a> {
                 break;
             }
         }
-        self.expect(TokenKind::RParen, "')'")?;
+
+        self.expect(end, expected)?;
         Ok(args)
     }
 
     fn parse_array_literal(&mut self) -> Result<Expr, ParseError> {
         let start = self.expect(TokenKind::LBracket, "'['")?;
-        let mut args = Vec::new();
-        self.skip_newlines();
-        while !self.check(TokenKind::RBracket) {
-            if self.check(TokenKind::Eof) {
-                return Err(self.syntax_error("']'"));
-            }
-            let expr = self.parse_expression()?;
-            let span = expr.span;
-            args.push(Arg {
-                expr,
-                spread: false,
-                span,
-            });
-            self.skip_newlines();
-            if self.eat(TokenKind::Comma) {
-                self.skip_newlines();
-            } else {
-                break;
-            }
-        }
-        let end = self.expect(TokenKind::RBracket, "']'")?;
+        let args = self.parse_argument_list(TokenKind::RBracket, true)?;
+        let end = self.previous;
         Ok(Expr {
             kind: ExprKind::Array(args),
             span: self.span_from_tokens(&start, &end),
@@ -360,6 +469,12 @@ impl<'a> Parser<'a> {
         while !self.check(TokenKind::RBrace) {
             if self.check(TokenKind::Eof) {
                 return Err(self.syntax_error("'}'"));
+            }
+            if self.check(TokenKind::Ellipsis) {
+                return Err(self.exact_error(
+                    &self.current,
+                    "Spread is only valid in calls and array literals",
+                ));
             }
             let field = self.expect_ident("field name")?;
             let value = if self.eat(TokenKind::Colon) {
@@ -400,6 +515,12 @@ impl<'a> Parser<'a> {
         while !self.check(TokenKind::RBrace) {
             if self.check(TokenKind::Eof) {
                 return Err(self.syntax_error("'}'"));
+            }
+            if self.check(TokenKind::Ellipsis) {
+                return Err(self.exact_error(
+                    &self.current,
+                    "Spread is only valid in calls and array literals",
+                ));
             }
             let entry_start = self.current;
             let (key, shorthand) = if self.eat(TokenKind::LBracket) {
@@ -444,6 +565,67 @@ impl<'a> Parser<'a> {
             kind: ExprKind::Map(entries),
             span: self.span_from_tokens(&start, &end),
         })
+    }
+
+    fn parse_interpolation(&mut self) -> Result<Expr, ParseError> {
+        let start = self.expect(TokenKind::InterpStart, "string interpolation start")?;
+        let is_triple = start.lexeme.starts_with("\"\"\"");
+        let opening_len = if is_triple { 3 } else { 1 };
+        let inner = if start.lexeme.ends_with('{') && start.lexeme.len() > opening_len {
+            &start.lexeme[opening_len..start.lexeme.len() - 1]
+        } else {
+            ""
+        };
+        let mut parts = vec![InterpPart::Literal(
+            self.decode_string_segment(inner, &start)?,
+        )];
+
+        loop {
+            let expr = self.parse_expression()?;
+            parts.push(InterpPart::Expr(expr));
+            match self.current.kind {
+                TokenKind::InterpMid => {
+                    let mid = self.advance();
+                    let without_prefix = mid.lexeme.strip_prefix('}').unwrap_or(mid.lexeme);
+                    let inner = without_prefix.strip_suffix('{').unwrap_or(without_prefix);
+                    parts.push(InterpPart::Literal(
+                        self.decode_string_segment(inner, &mid)?,
+                    ));
+                }
+                TokenKind::InterpEnd => {
+                    let end = self.advance();
+                    let raw = end.lexeme.strip_prefix('}').unwrap_or(end.lexeme);
+                    let close_len = if is_triple { 3 } else { 1 };
+                    let inner = if raw.len() >= close_len {
+                        &raw[..raw.len() - close_len]
+                    } else {
+                        raw
+                    };
+                    parts.push(InterpPart::Literal(
+                        self.decode_string_segment(inner, &end)?,
+                    ));
+                    return Ok(Expr {
+                        kind: ExprKind::InterpString(parts),
+                        span: self.span_from_tokens(&start, &end),
+                    });
+                }
+                _ => {
+                    return Err(self.syntax_error("string interpolation terminator"));
+                }
+            }
+        }
+    }
+
+    fn decode_string_segment(
+        &self,
+        segment: &str,
+        token: &Token<'_>,
+    ) -> Result<Vec<u8>, ParseError> {
+        let mut scratch = Vec::new();
+        match unescape_string(segment, &mut scratch) {
+            Ok(bytes) => Ok(bytes.to_vec()),
+            Err(message) => Err(self.exact_error(token, message)),
+        }
     }
 
     fn parse_paren_expr(&mut self) -> Result<Expr, ParseError> {

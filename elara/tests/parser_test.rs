@@ -1,7 +1,7 @@
 use elara::ast::{
     AssignOp, BinaryOp, BindingKind, DeferBody, ElseBranch, EnumPatternPayload, ExportItem, Expr,
-    ExprKind, FnBody, ImportKind, Literal, MapKey, MatchArmBody, Module, PatternKind, StmtKind,
-    TypeDef, TypeExpr, TypeExprKind, UnaryOp,
+    ExprKind, FnBody, ImportKind, InterpPart, Literal, MapKey, MatchArmBody, Module, PatternKind,
+    StmtKind, TypeDef, TypeExpr, TypeExprKind, UnaryOp,
 };
 use elara::lexer::TokenKind;
 use elara::parser::{Parser, parse_module};
@@ -660,6 +660,121 @@ fn parser_builds_statements_blocks_types_patterns_and_expressions() {
         _ => panic!("expected match"),
     }
 
+    let module = parse_ok(
+        "type Shape = enum { Circle(radius: float), Empty }\nfn draw(obj: any) { obj:render(1, ...args) }\nlet circle = Shape.Circle(1.5)\nlet empty = Shape.Empty\nlet list = [1, ...rest]\nfor i in 0..10:2 {\n    let v = i\n}\nfor k in 0..=5 {\n    let w = k\n}\n",
+    );
+    assert_eq!(module.statements.len(), 7);
+    match &module.statements[1].kind {
+        StmtKind::Fn(func) => match &func.body {
+            FnBody::Block(block) => match &block.statements[0].kind {
+                StmtKind::Expr(expr_stmt) => match &expr_stmt.expr.kind {
+                    ExprKind::MethodCall { name, args, .. } => {
+                        assert_eq!(name, "render");
+                        assert_eq!(args.len(), 2);
+                        assert!(!args[0].spread);
+                        assert!(args[1].spread);
+                    }
+                    _ => panic!("expected method call"),
+                },
+                _ => panic!("expected expression statement"),
+            },
+            _ => panic!("expected function block"),
+        },
+        _ => panic!("expected function declaration"),
+    }
+    match &module.statements[2].kind {
+        StmtKind::Var(var) => match &var.init.as_ref().unwrap().kind {
+            ExprKind::EnumConstructor {
+                type_name,
+                variant,
+                args,
+            } => {
+                assert_eq!(type_name, "Shape");
+                assert_eq!(variant, "Circle");
+                assert_eq!(args.len(), 1);
+            }
+            _ => panic!("expected enum constructor"),
+        },
+        _ => panic!("expected let"),
+    }
+    match &module.statements[3].kind {
+        StmtKind::Var(var) => match &var.init.as_ref().unwrap().kind {
+            ExprKind::EnumConstructor {
+                type_name,
+                variant,
+                args,
+            } => {
+                assert_eq!(type_name, "Shape");
+                assert_eq!(variant, "Empty");
+                assert!(args.is_empty());
+            }
+            _ => panic!("expected unit enum constructor"),
+        },
+        _ => panic!("expected let"),
+    }
+    match &module.statements[4].kind {
+        StmtKind::Var(var) => match &var.init.as_ref().unwrap().kind {
+            ExprKind::Array(args) => {
+                assert_eq!(args.len(), 2);
+                assert!(!args[0].spread);
+                assert!(args[1].spread);
+            }
+            _ => panic!("expected array literal"),
+        },
+        _ => panic!("expected let"),
+    }
+    match &module.statements[5].kind {
+        StmtKind::For(for_stmt) => match &for_stmt.iterable.kind {
+            ExprKind::Range {
+                inclusive, step, ..
+            } => {
+                assert!(!inclusive);
+                assert!(matches!(
+                    step.as_deref().map(|expr| &expr.kind),
+                    Some(ExprKind::Literal(Literal::Int(2)))
+                ));
+            }
+            _ => panic!("expected for range"),
+        },
+        _ => panic!("expected for statement"),
+    }
+    match &module.statements[6].kind {
+        StmtKind::For(for_stmt) => match &for_stmt.iterable.kind {
+            ExprKind::Range {
+                inclusive, step, ..
+            } => {
+                assert!(inclusive);
+                assert!(step.is_none());
+            }
+            _ => panic!("expected inclusive for range"),
+        },
+        _ => panic!("expected for statement"),
+    }
+
+    let module = parse_ok("\"a {1 + 2} b\"\n");
+    assert_eq!(module.statements.len(), 1);
+    match &module.statements[0].kind {
+        StmtKind::Expr(expr_stmt) => match &expr_stmt.expr.kind {
+            ExprKind::InterpString(parts) => {
+                assert_eq!(parts.len(), 3);
+                assert!(matches!(&parts[0], InterpPart::Literal(bytes) if bytes == b"a "));
+                match &parts[1] {
+                    InterpPart::Expr(expr) => assert!(matches!(
+                        expr.kind,
+                        ExprKind::Binary {
+                            op: BinaryOp::Add,
+                            ..
+                        }
+                    )),
+                    _ => panic!("expected interpolated expression"),
+                }
+                assert!(matches!(&parts[2], InterpPart::Literal(bytes) if bytes == b" b"));
+            }
+            _ => panic!("expected interpolation expression"),
+        },
+        _ => panic!("expected expression statement"),
+    }
+
     let module = parse_ok("\nlet x = 1\n");
     assert_eq!(module.statements[0].span.line, 2);
     assert_eq!(module.statements[0].span.column, 1);
@@ -696,6 +811,14 @@ fn parse_expression(source: &str) -> Expr {
     match &module.statements[0].kind {
         StmtKind::Var(var) => var.init.clone().expect("initializer"),
         _ => panic!("expected let"),
+    }
+}
+
+fn parse_for_iterable_expression(source: &str) -> Expr {
+    let module = parse_ok(&format!("for item in {source} {{}}\n"));
+    match &module.statements[0].kind {
+        StmtKind::For(for_stmt) => (*for_stmt.iterable).clone(),
+        _ => panic!("expected for"),
     }
 }
 
@@ -863,17 +986,27 @@ fn parser_precedence_matches_binding_power_table_including_right_assoc_power_and
         _ => panic!("expected additive inside shift"),
     }
 
-    match parse_expression("a..b+1").kind {
+    match parse_for_iterable_expression("a..b+1").kind {
         ExprKind::Range {
-            inclusive, step, ..
+            inclusive,
+            step,
+            end,
+            ..
         } => {
             assert!(!inclusive);
             assert!(step.is_none());
+            assert!(matches!(
+                end.kind,
+                ExprKind::Binary {
+                    op: BinaryOp::Add,
+                    ..
+                }
+            ));
         }
         _ => panic!("expected range"),
     }
 
-    match parse_expression("0..=5:2").kind {
+    match parse_for_iterable_expression("0..=5:2").kind {
         ExprKind::Range {
             inclusive, step, ..
         } => {
@@ -886,11 +1019,31 @@ fn parser_precedence_matches_binding_power_table_including_right_assoc_power_and
         _ => panic!("expected inclusive range with step"),
     }
 
-    match parse_expression("a..b ? c : d").kind {
-        ExprKind::Ternary { condition, .. } => {
-            assert!(matches!(condition.kind, ExprKind::Range { .. }));
+    match parse_for_iterable_expression("a+b..c").kind {
+        ExprKind::Range { start, .. } => {
+            assert!(matches!(
+                start.kind,
+                ExprKind::Binary {
+                    op: BinaryOp::Add,
+                    ..
+                }
+            ));
         }
-        _ => panic!("expected range as ternary condition"),
+        _ => panic!("expected range with additive start"),
+    }
+
+    match parse_expression("cond ? a : b()").kind {
+        ExprKind::Ternary { else_expr, .. } => {
+            assert!(matches!(else_expr.kind, ExprKind::Call { .. }));
+        }
+        _ => panic!("expected ternary with call in else branch"),
+    }
+
+    match parse_expression("cond ? obj:m() : b").kind {
+        ExprKind::Ternary { then_expr, .. } => {
+            assert!(matches!(then_expr.kind, ExprKind::MethodCall { .. }));
+        }
+        _ => panic!("expected ternary with method call in then branch"),
     }
 
     match parse_expression("-a ** b").kind {
@@ -1246,5 +1399,105 @@ fn parser_disambiguates_brace_block_map_literal_and_match_arm_blocks() {
             ExprKind::StructLiteral { type_name, .. } if type_name == "Point"
         )),
         _ => panic!("expected let"),
+    }
+}
+
+#[test]
+fn parser_rejects_ranges_outside_for_headers_and_invalid_assignment_positions() {
+    for source in [
+        "let r = 0..10",
+        "f(0..10)",
+        "return 0..=5",
+        "let r = 1 + (0..2)",
+        "if 0..1 { }",
+        "for i in (0..10) { }",
+        "for i in 0..10 ? 1 : 2 { }",
+    ] {
+        let error = parse_module(source).unwrap_err();
+        assert_eq!(error.status, ElaraStatus::ErrSyntax, "source={source}");
+        assert_eq!(
+            error.message, "Range expression is only valid in a for loop",
+            "source={source}"
+        );
+    }
+
+    for source in [
+        "f(x = 1)",
+        "let y = a = 1",
+        "let y = (a = 1)",
+        "let y = 1 + (b = 2)",
+        "let y = cond ? a = 1 : b",
+    ] {
+        let error = parse_module(source).unwrap_err();
+        assert_eq!(error.status, ElaraStatus::ErrSyntax, "source={source}");
+    }
+
+    for source in [
+        "let x = ...arr",
+        "return ...arr",
+        "let x = (...arr)",
+        "let x = 1 + ...arr",
+        "let x = { ...arr }",
+        "match x { ... => 1 }",
+        "type E = enum { V(x: int) }\nlet e = E.V(...args)",
+    ] {
+        let error = parse_module(source).unwrap_err();
+        assert_eq!(error.status, ElaraStatus::ErrSyntax, "source={source}");
+        assert_eq!(
+            error.message, "Spread is only valid in calls and array literals",
+            "source={source}"
+        );
+    }
+
+    let module = parse_ok(
+        "let a = f(1, ...args)\nlet b = [1, ...items]\nlet c = obj:m(1, ...args)\nfor i in 0..10:1+1 { }\n",
+    );
+    assert_eq!(module.statements.len(), 4);
+    match &module.statements[0].kind {
+        StmtKind::Var(var) => match &var.init.as_ref().unwrap().kind {
+            ExprKind::Call { args, .. } => {
+                assert_eq!(args.len(), 2);
+                assert!(args[1].spread);
+            }
+            _ => panic!("expected call"),
+        },
+        _ => panic!("expected let"),
+    }
+    match &module.statements[1].kind {
+        StmtKind::Var(var) => match &var.init.as_ref().unwrap().kind {
+            ExprKind::Array(args) => {
+                assert_eq!(args.len(), 2);
+                assert!(args[1].spread);
+            }
+            _ => panic!("expected array"),
+        },
+        _ => panic!("expected let"),
+    }
+    match &module.statements[2].kind {
+        StmtKind::Var(var) => match &var.init.as_ref().unwrap().kind {
+            ExprKind::MethodCall { args, .. } => {
+                assert_eq!(args.len(), 2);
+                assert!(args[1].spread);
+            }
+            _ => panic!("expected method call"),
+        },
+        _ => panic!("expected let"),
+    }
+    match &module.statements[3].kind {
+        StmtKind::For(for_stmt) => match &for_stmt.iterable.kind {
+            ExprKind::Range {
+                step: Some(step), ..
+            } => {
+                assert!(matches!(
+                    step.kind,
+                    ExprKind::Binary {
+                        op: BinaryOp::Add,
+                        ..
+                    }
+                ));
+            }
+            _ => panic!("expected for range with additive step"),
+        },
+        _ => panic!("expected for"),
     }
 }
