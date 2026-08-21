@@ -2,6 +2,7 @@ pub mod ast;
 pub mod lexer;
 pub mod parser;
 pub mod status;
+pub mod value;
 
 pub const VERSION: &str = "1.0.0";
 
