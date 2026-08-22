@@ -2,6 +2,9 @@ use core::mem::size_of;
 
 use crate::value::nan::GcHeader;
 
+mod intern;
+pub use intern::InternPool;
+
 pub const ELARA_SHORT_STR_MAX: usize = 64;
 pub const STR_FLAG_INTERNED: u8 = 1 << 0;
 pub const STR_FLAG_HAS_HASH: u8 = 1 << 1;
@@ -11,7 +14,8 @@ pub const FNV1A_PRIME: u32 = 0x0100_0193;
 
 #[must_use]
 pub const fn fnv1a_hash(bytes: &[u8], seed: u32) -> u32 {
-    let mut hash = FNV1A_OFFSET_BASIS ^ seed;
+    let effective_seed = if seed == 0 { 1 } else { seed };
+    let mut hash = FNV1A_OFFSET_BASIS ^ effective_seed;
     let mut index = 0;
     while index < bytes.len() {
         hash ^= bytes[index] as u32;
