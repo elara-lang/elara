@@ -17,11 +17,19 @@ impl<'a> Parser<'a> {
         Ok(ty)
     }
 
+    pub(super) fn expect_type_name(&mut self) -> Result<crate::lexer::Token<'a>, ParseError> {
+        if self.check(TokenKind::Ident) || self.check(TokenKind::KwNil) {
+            Ok(self.advance())
+        } else {
+            Err(self.syntax_error("type name"))
+        }
+    }
+
     fn parse_type_atom(&mut self) -> Result<TypeExpr, ParseError> {
         if self.check(TokenKind::LParen) {
             self.parse_tuple_type()
         } else {
-            let token = self.expect(TokenKind::Ident, "type name")?;
+            let token = self.expect_type_name()?;
             let span = self.span_of(&token);
             Ok(TypeExpr {
                 kind: TypeExprKind::Named(token.lexeme.to_string()),

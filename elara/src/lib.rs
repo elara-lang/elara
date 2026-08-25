@@ -3,6 +3,7 @@ pub mod gc;
 pub mod lexer;
 pub mod parser;
 pub mod status;
+pub mod types;
 pub mod value;
 
 pub const VERSION: &str = "1.0.0";
