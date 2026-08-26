@@ -26,13 +26,14 @@ pub struct Parser<'a> {
     pub(super) previous: Token<'a>,
     pub(super) struct_types: HashSet<String>,
     pub(super) enum_types: HashSet<String>,
+    pub(super) alias_types: HashSet<String>,
 }
 
 impl<'a> Parser<'a> {
     pub fn new(source: &'a str) -> Self {
         let mut lexer = Lexer::new(source);
         let current = lexer.next_token();
-        let (struct_types, enum_types) = collect_type_decls(source);
+        let (struct_types, enum_types, alias_types) = collect_type_decls(source);
         Self {
             source,
             lexer,
@@ -45,6 +46,7 @@ impl<'a> Parser<'a> {
             },
             struct_types,
             enum_types,
+            alias_types,
         }
     }
 
@@ -235,6 +237,10 @@ impl<'a> Parser<'a> {
         self.enum_types.contains(name)
     }
 
+    pub(super) fn is_alias_type(&self, name: &str) -> bool {
+        self.alias_types.contains(name)
+    }
+
     pub(super) fn peek_next_kind(&self) -> Option<TokenKind> {
         let mut lexer = self.lexer.clone();
         Some(lexer.next_token().kind)
@@ -373,9 +379,10 @@ pub fn parse_module(source: &str) -> Result<Module, ParseError> {
     parser.parse_module()
 }
 
-fn collect_type_decls(source: &str) -> (HashSet<String>, HashSet<String>) {
+fn collect_type_decls(source: &str) -> (HashSet<String>, HashSet<String>, HashSet<String>) {
     let mut struct_types = HashSet::new();
     let mut enum_types = HashSet::new();
+    let mut alias_types = HashSet::new();
     let mut lexer = Lexer::new(source);
     let mut recent: Vec<Token<'_>> = Vec::new();
 
@@ -387,16 +394,22 @@ fn collect_type_decls(source: &str) -> (HashSet<String>, HashSet<String>) {
             _ => {}
         }
 
-        if matches!(token.kind, TokenKind::KwStruct | TokenKind::KwEnum)
-            && recent.len() == 3
+        if recent.len() == 3
             && recent[0].kind == TokenKind::KwType
             && recent[1].kind == TokenKind::Ident
             && recent[2].kind == TokenKind::Assign
         {
-            if token.kind == TokenKind::KwStruct {
-                struct_types.insert(recent[1].lexeme.to_string());
-            } else {
-                enum_types.insert(recent[1].lexeme.to_string());
+            let name = recent[1].lexeme.to_string();
+            match token.kind {
+                TokenKind::KwStruct => {
+                    struct_types.insert(name);
+                }
+                TokenKind::KwEnum => {
+                    enum_types.insert(name);
+                }
+                _ => {
+                    alias_types.insert(name);
+                }
             }
         }
 
@@ -406,5 +419,5 @@ fn collect_type_decls(source: &str) -> (HashSet<String>, HashSet<String>) {
         }
     }
 
-    (struct_types, enum_types)
+    (struct_types, enum_types, alias_types)
 }

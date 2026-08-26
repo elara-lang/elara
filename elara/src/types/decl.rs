@@ -219,7 +219,169 @@ pub fn resolve_module(module: &Module) -> Result<ModuleTypes, TypeError> {
         );
     }
 
+    reject_alias_cycles(&declarations)?;
+    reject_value_cycles(&declarations)?;
     Ok(ModuleTypes { declarations })
+}
+
+fn reject_alias_cycles(declarations: &BTreeMap<String, TypeDeclInfo>) -> Result<(), TypeError> {
+    let mut state = BTreeMap::new();
+    for (name, info) in declarations {
+        if matches!(&info.kind, TypeDeclKind::Alias(_))
+            && state.get(name).copied().unwrap_or(0) == 0
+        {
+            visit_alias(name, declarations, &mut state)?;
+        }
+    }
+    Ok(())
+}
+
+fn visit_alias(
+    name: &str,
+    declarations: &BTreeMap<String, TypeDeclInfo>,
+    state: &mut BTreeMap<String, u8>,
+) -> Result<(), TypeError> {
+    state.insert(name.to_string(), 1);
+    if let Some(info) = declarations.get(name)
+        && let TypeDeclKind::Alias(ty) = &info.kind
+    {
+        let mut references = Vec::new();
+        collect_alias_references(ty, &mut references);
+        for target in references {
+            let Some(target_info) = declarations.get(&target) else {
+                continue;
+            };
+            if !matches!(&target_info.kind, TypeDeclKind::Alias(_)) {
+                continue;
+            }
+            match state.get(&target).copied().unwrap_or(0) {
+                1 => {
+                    return Err(TypeError::new(
+                        format!("Recursive type alias: {target}"),
+                        target_info.span,
+                    ));
+                }
+                0 => visit_alias(&target, declarations, state)?,
+                _ => {}
+            }
+        }
+    }
+    state.insert(name.to_string(), 2);
+    Ok(())
+}
+
+fn collect_alias_references(ty: &TypeExpr, references: &mut Vec<String>) {
+    match &ty.kind {
+        TypeExprKind::Named(name) => references.push(name.clone()),
+        TypeExprKind::Optional(inner) => collect_alias_references(inner, references),
+        TypeExprKind::Tuple(elements) => {
+            for element in elements {
+                collect_alias_references(element, references);
+            }
+        }
+    }
+}
+
+fn reject_value_cycles(declarations: &BTreeMap<String, TypeDeclInfo>) -> Result<(), TypeError> {
+    let mut state = BTreeMap::new();
+    for (name, info) in declarations {
+        if matches!(&info.kind, TypeDeclKind::Struct(_) | TypeDeclKind::Enum(_))
+            && state.get(name).copied().unwrap_or(0) == 0
+        {
+            visit_value(name, declarations, &mut state)?;
+        }
+    }
+    Ok(())
+}
+
+fn visit_value(
+    name: &str,
+    declarations: &BTreeMap<String, TypeDeclInfo>,
+    state: &mut BTreeMap<String, u8>,
+) -> Result<(), TypeError> {
+    state.insert(name.to_string(), 1);
+    let mut dependencies = Vec::new();
+    if let Some(info) = declarations.get(name) {
+        match &info.kind {
+            TypeDeclKind::Struct(decl) => {
+                for field in &decl.fields {
+                    collect_value_references(
+                        &field.ty,
+                        declarations,
+                        &mut dependencies,
+                        &mut BTreeSet::new(),
+                    );
+                }
+            }
+            TypeDeclKind::Enum(decl) => {
+                for variant in &decl.variants {
+                    for field in &variant.fields {
+                        collect_value_references(
+                            &field.ty,
+                            declarations,
+                            &mut dependencies,
+                            &mut BTreeSet::new(),
+                        );
+                    }
+                }
+            }
+            TypeDeclKind::Alias(_) => {}
+        }
+    }
+
+    for dependency in dependencies {
+        let Some(dependency_info) = declarations.get(&dependency) else {
+            continue;
+        };
+        match state.get(&dependency).copied().unwrap_or(0) {
+            1 => {
+                return Err(TypeError::new(
+                    format!("Recursive type by value: {dependency}"),
+                    dependency_info.span,
+                ));
+            }
+            0 => visit_value(&dependency, declarations, state)?,
+            _ => {}
+        }
+    }
+    state.insert(name.to_string(), 2);
+    Ok(())
+}
+
+fn collect_value_references(
+    ty: &TypeExpr,
+    declarations: &BTreeMap<String, TypeDeclInfo>,
+    references: &mut Vec<String>,
+    seen_aliases: &mut BTreeSet<String>,
+) {
+    match &ty.kind {
+        TypeExprKind::Named(name) => {
+            if is_builtin_type(name) {
+                return;
+            }
+            let Some(info) = declarations.get(name) else {
+                return;
+            };
+            match &info.kind {
+                TypeDeclKind::Struct(_) | TypeDeclKind::Enum(_) => {
+                    references.push(name.clone());
+                }
+                TypeDeclKind::Alias(alias) => {
+                    if seen_aliases.insert(name.clone()) {
+                        collect_value_references(alias, declarations, references, seen_aliases);
+                    }
+                }
+            }
+        }
+        TypeExprKind::Optional(inner) => {
+            collect_value_references(inner, declarations, references, seen_aliases);
+        }
+        TypeExprKind::Tuple(elements) => {
+            for element in elements {
+                collect_value_references(element, declarations, references, seen_aliases);
+            }
+        }
+    }
 }
 
 fn validate_type_name(decl: &TypeDecl) -> Result<(), TypeError> {

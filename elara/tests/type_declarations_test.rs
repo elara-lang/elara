@@ -2,6 +2,7 @@ mod common;
 
 use common::parse_ok;
 use elara::ast::TypeExprKind;
+use elara::parser::parse_module;
 use elara::status::ElaraStatus;
 use elara::types::{BUILTIN_TYPE_NAMES, TypeDeclKind, resolve_module};
 
@@ -154,6 +155,98 @@ fn type_declarations_resolve_hoisted_aliases_and_reject_duplicates_and_by_value_
             error.message.starts_with("Unknown type '"),
             "source={source} message={}",
             error.message
+        );
+    }
+
+    for (source, name) in [
+        ("type A = A\n", "A"),
+        ("type A = B\ntype B = A\n", "A"),
+        ("type A = B?\ntype B = A\n", "A"),
+        ("type A = (B, int)\ntype B = A\n", "A"),
+    ] {
+        let module = parse_ok(source);
+        let error = resolve_module(&module).unwrap_err();
+        assert_eq!(error.status, ElaraStatus::ErrType, "source={source}");
+        assert_eq!(
+            error.message,
+            format!("Recursive type alias: {name}"),
+            "source={source}"
+        );
+    }
+
+    for (source, name) in [
+        ("type Node = struct { next: Node }\n", "Node"),
+        ("type A = struct { b: B }\ntype B = struct { a: A }\n", "A"),
+        ("type A = struct { opt: A? }\n", "A"),
+        ("type A = struct { tup: (int, A) }\n", "A"),
+        ("type E = enum { V(next: E) }\n", "E"),
+        (
+            "type Alias = Node\ntype Node = struct { a: Alias }\n",
+            "Node",
+        ),
+    ] {
+        let module = parse_ok(source);
+        let error = resolve_module(&module).unwrap_err();
+        assert_eq!(error.status, ElaraStatus::ErrType, "source={source}");
+        assert_eq!(
+            error.message,
+            format!("Recursive type by value: {name}"),
+            "source={source}"
+        );
+    }
+
+    let module = parse_ok(
+        "type Node = struct { children: array, map: table, cb: function }\ntype List = array\ntype Node2 = struct { items: List }\ntype Holder = struct { inner: Node?, tup: (int, Node) }\n",
+    );
+    let types = resolve_module(&module).expect("indirection prevents cycles");
+    assert_eq!(types.len(), 4);
+
+    let module = parse_ok(
+        "let string = 1\nlet array = 2\nlet table = 3\nlet fiber = 4\ntype Holder = struct { s: string, a: array, t: table, f: fiber }\n",
+    );
+    let types = resolve_module(&module).expect("value bindings do not shadow type names");
+    match &types.get("Holder").expect("Holder").kind {
+        TypeDeclKind::Struct(decl) => {
+            assert_eq!(
+                decl.fields[0].ty.kind,
+                TypeExprKind::Named("string".to_string())
+            );
+            assert_eq!(
+                decl.fields[1].ty.kind,
+                TypeExprKind::Named("array".to_string())
+            );
+            assert_eq!(
+                decl.fields[2].ty.kind,
+                TypeExprKind::Named("table".to_string())
+            );
+            assert_eq!(
+                decl.fields[3].ty.kind,
+                TypeExprKind::Named("fiber".to_string())
+            );
+        }
+        _ => panic!("expected struct declaration"),
+    }
+
+    let module = parse_ok("type Point = struct { x: int }\nlet Point = 1\n");
+    assert_eq!(module.statements.len(), 2);
+    let module = parse_ok(
+        "type Point = struct { x: int }\ntype Shape = enum { A }\nlet p = Point { x: 1 }\nlet s = Shape.A\n",
+    );
+    assert_eq!(module.statements.len(), 4);
+
+    for (source, name) in [
+        ("type Point = struct { x: int }\nlet p = Point\n", "Point"),
+        ("type Shape = enum { A }\nlet s = Shape\n", "Shape"),
+        ("type Id = int\nlet i = Id\n", "Id"),
+        ("type Point = struct { x: int }\nPoint\n", "Point"),
+        ("let p = Point\ntype Point = struct { x: int }\n", "Point"),
+    ] {
+        let error = parse_module(source).unwrap_err();
+        assert_eq!(error.status, ElaraStatus::ErrSyntax, "source={source}");
+        assert_eq!(
+            error.message,
+            format!("Type '{name}' cannot be used as a value"),
+            "source={source}"
         );
     }
 }
