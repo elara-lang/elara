@@ -30,7 +30,7 @@ pub struct TypeError {
 }
 
 impl TypeError {
-    fn new(message: impl Into<String>, span: Span) -> Self {
+    pub(crate) fn new(message: impl Into<String>, span: Span) -> Self {
         Self {
             status: ElaraStatus::ErrType,
             message: message.into(),
