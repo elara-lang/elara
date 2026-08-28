@@ -6,10 +6,15 @@ mod error;
 mod expr;
 mod folding;
 mod ir;
+mod place;
 mod stmt;
 
 pub use error::CompileError;
-pub use ir::{CompiledBinding, CompiledFunction, CompiledModule, ConstValue};
+pub use ir::{
+    AssignmentStep, CompiledAssignment, CompiledBinding, CompiledExpr, CompiledExprKind,
+    CompiledFunction, CompiledModule, CompiledPlace, CompiledPlaceKind, ConstValue,
+};
+pub use place::{PlaceError, check_array_write_index, check_table_write_target};
 
 const PRELUDE_NAMES: &[&str] = &[
     "print", "type", "tostring", "tonumber", "int", "float", "bool", "assert", "panic", "pcall",
@@ -28,21 +33,25 @@ pub(super) enum SymbolKind {
 #[derive(Debug, Clone)]
 pub(super) struct Symbol {
     pub(super) kind: SymbolKind,
+    pub(super) register: Option<u8>,
     pub(super) const_value: Option<ConstValue>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(super) struct Scope {
     pub(super) bindings: BTreeMap<String, Symbol>,
+    pub(super) saved_register: u8,
 }
 
 pub(super) struct Compiler {
     pub(super) scopes: Vec<Scope>,
     pub(super) pending: Vec<Vec<String>>,
     pub(super) module_bindings: Vec<CompiledBinding>,
+    pub(super) module_assignments: Vec<CompiledAssignment>,
     pub(super) functions: Vec<CompiledFunction>,
     pub(super) current_function: Option<usize>,
     pub(super) next_register: u8,
+    pub(super) register_high_water: u8,
 }
 
 pub fn compile_module(module: &Module) -> Result<CompiledModule, CompileError> {
@@ -58,7 +67,8 @@ pub fn compile_module(module: &Module) -> Result<CompiledModule, CompileError> {
     Ok(CompiledModule {
         bindings: compiler.module_bindings,
         functions: compiler.functions,
-        register_count: compiler.next_register,
+        assignments: compiler.module_assignments,
+        register_count: compiler.register_high_water,
     })
 }
 
@@ -68,9 +78,11 @@ impl Compiler {
             scopes: Vec::new(),
             pending: Vec::new(),
             module_bindings: Vec::new(),
+            module_assignments: Vec::new(),
             functions: Vec::new(),
             current_function: None,
             next_register: 1,
+            register_high_water: 1,
         }
     }
 
@@ -95,6 +107,7 @@ impl Compiler {
                     decl.name.clone(),
                     Symbol {
                         kind: SymbolKind::Function,
+                        register: None,
                         const_value: None,
                     },
                 );
@@ -104,11 +117,20 @@ impl Compiler {
     }
 
     pub(super) fn push_scope(&mut self) {
-        self.scopes.push(Scope::default());
+        self.scopes.push(Scope {
+            bindings: BTreeMap::new(),
+            saved_register: self.next_register,
+        });
     }
 
     pub(super) fn pop_scope(&mut self) {
-        self.scopes.pop();
+        if let Some(scope) = self.scopes.pop() {
+            self.next_register = scope.saved_register;
+        }
+    }
+
+    pub(super) fn current_scope_depth(&self) -> u32 {
+        self.scopes.len() as u32
     }
 
     pub(super) fn current_scope_contains(&self, name: &str) -> bool {
@@ -167,6 +189,7 @@ impl Compiler {
         }
         let register = self.next_register;
         self.next_register += 1;
+        self.register_high_water = self.register_high_water.max(self.next_register);
         Ok(register)
     }
 
@@ -175,6 +198,14 @@ impl Compiler {
             self.functions[index].bindings.push(binding);
         } else {
             self.module_bindings.push(binding);
+        }
+    }
+
+    pub(super) fn record_assignment(&mut self, assignment: CompiledAssignment) {
+        if let Some(index) = self.current_function {
+            self.functions[index].assignments.push(assignment);
+        } else {
+            self.module_assignments.push(assignment);
         }
     }
 
@@ -189,13 +220,16 @@ impl Compiler {
         self.functions.push(CompiledFunction {
             name: name.to_string(),
             bindings: Vec::new(),
+            assignments: Vec::new(),
             register_count: 0,
         });
         let saved_next = self.next_register;
+        let saved_high = self.register_high_water;
         let saved_current = self.current_function;
         self.push_scope();
         self.current_function = Some(function_index);
         self.next_register = u8::from(method_type.is_some());
+        self.register_high_water = self.next_register.max(1);
 
         let mut seen = BTreeSet::new();
         for param in &params.params {
@@ -205,11 +239,12 @@ impl Compiler {
                     param.span,
                 ));
             }
-            self.allocate_register(param.span)?;
+            let register = self.allocate_register(param.span)?;
             self.insert_symbol_current(
                 param.name.clone(),
                 Symbol {
                     kind: SymbolKind::Let,
+                    register: Some(register),
                     const_value: None,
                 },
             );
@@ -221,11 +256,12 @@ impl Compiler {
                     variadic.span,
                 ));
             }
-            self.allocate_register(variadic.span)?;
+            let register = self.allocate_register(variadic.span)?;
             self.insert_symbol_current(
                 variadic.name.clone(),
                 Symbol {
                     kind: SymbolKind::Let,
+                    register: Some(register),
                     const_value: None,
                 },
             );
@@ -235,25 +271,30 @@ impl Compiler {
             FnBody::Block(block) => self.analyze_block(block),
             FnBody::Expr(expr) => self.analyze_expr(expr),
         };
-        let register_count = self.next_register;
+        let function_high = self.register_high_water;
         self.pop_scope();
         self.current_function = saved_current;
         self.next_register = saved_next;
-        self.functions[function_index].register_count = register_count;
+        self.register_high_water = saved_high;
+        self.functions[function_index].register_count = function_high;
         result
     }
 }
 
 fn prelude_scope() -> Scope {
-    let mut scope = Scope::default();
+    let mut bindings = BTreeMap::new();
     for name in PRELUDE_NAMES {
-        scope.bindings.insert(
+        bindings.insert(
             (*name).to_string(),
             Symbol {
                 kind: SymbolKind::Prelude,
+                register: None,
                 const_value: None,
             },
         );
     }
-    scope
+    Scope {
+        bindings,
+        saved_register: 0,
+    }
 }
