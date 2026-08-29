@@ -112,7 +112,9 @@ impl Compiler {
 
     pub(super) fn compile_expr_info(&self, expr: &Expr) -> Result<CompiledExpr, CompileError> {
         let kind = match &expr.kind {
-            ExprKind::Literal(_) => CompiledExprKind::Literal,
+            ExprKind::Literal(literal) => {
+                CompiledExprKind::Literal(super::folding::literal_value(literal))
+            }
             ExprKind::Ident(name) => {
                 let symbol = self.resolve_identifier(name, expr.span)?;
                 match symbol.kind {

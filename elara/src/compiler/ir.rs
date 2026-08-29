@@ -60,13 +60,52 @@ pub struct CompiledExpr {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum CompiledExprKind {
-    Literal,
+    Literal(ConstValue),
     Local { name: String, register: Option<u8> },
     Const(ConstValue),
     Call,
     Field,
     Index,
     Other,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Truthiness {
+    AlwaysFalsy,
+    AlwaysTruthy,
+    Dynamic,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum CompiledBlockValue {
+    Nil,
+    Expr(CompiledExpr),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CompiledBranch {
+    pub value: CompiledBlockValue,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum CompiledElseBranch {
+    Block(CompiledBranch),
+    If(Box<CompiledIf>),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CompiledIf {
+    pub condition: CompiledExpr,
+    pub truthiness: Truthiness,
+    pub then_branch: CompiledBranch,
+    pub else_branch: Option<CompiledElseBranch>,
+}
+
+impl CompiledIf {
+    #[must_use]
+    pub const fn missing_else_yields_nil(&self) -> bool {
+        self.else_branch.is_none()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -117,6 +156,7 @@ pub struct CompiledFunction {
     pub name: String,
     pub bindings: Vec<CompiledBinding>,
     pub assignments: Vec<CompiledAssignment>,
+    pub ifs: Vec<CompiledIf>,
     pub register_count: u8,
 }
 
@@ -132,6 +172,7 @@ pub struct CompiledModule {
     pub bindings: Vec<CompiledBinding>,
     pub functions: Vec<CompiledFunction>,
     pub assignments: Vec<CompiledAssignment>,
+    pub ifs: Vec<CompiledIf>,
     pub register_count: u8,
 }
 
