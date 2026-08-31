@@ -7,14 +7,16 @@ mod expr;
 mod folding;
 mod if_expr;
 mod ir;
+mod loops;
 mod place;
 mod stmt;
 
 pub use error::CompileError;
 pub use ir::{
     AssignmentStep, CompiledAssignment, CompiledBinding, CompiledBlockValue, CompiledBranch,
-    CompiledElseBranch, CompiledExpr, CompiledExprKind, CompiledFunction, CompiledIf,
-    CompiledModule, CompiledPlace, CompiledPlaceKind, ConstValue, Truthiness,
+    CompiledElseBranch, CompiledExpr, CompiledExprKind, CompiledFunction, CompiledIf, CompiledLoop,
+    CompiledLoopControl, CompiledLoopKind, CompiledModule, CompiledPlace, CompiledPlaceKind,
+    ConstValue, LoopControlKind, Truthiness,
 };
 pub use place::{PlaceError, check_array_write_index, check_table_write_target};
 
@@ -51,8 +53,12 @@ pub(super) struct Compiler {
     pub(super) module_bindings: Vec<CompiledBinding>,
     pub(super) module_assignments: Vec<CompiledAssignment>,
     pub(super) module_ifs: Vec<CompiledIf>,
+    pub(super) module_loops: Vec<CompiledLoop>,
+    pub(super) module_loop_controls: Vec<CompiledLoopControl>,
     pub(super) functions: Vec<CompiledFunction>,
     pub(super) current_function: Option<usize>,
+    pub(super) loop_stack: Vec<u32>,
+    pub(super) next_loop_id: u32,
     pub(super) next_register: u8,
     pub(super) register_high_water: u8,
 }
@@ -72,6 +78,8 @@ pub fn compile_module(module: &Module) -> Result<CompiledModule, CompileError> {
         functions: compiler.functions,
         assignments: compiler.module_assignments,
         ifs: compiler.module_ifs,
+        loops: compiler.module_loops,
+        loop_controls: compiler.module_loop_controls,
         register_count: compiler.register_high_water,
     })
 }
@@ -84,8 +92,12 @@ impl Compiler {
             module_bindings: Vec::new(),
             module_assignments: Vec::new(),
             module_ifs: Vec::new(),
+            module_loops: Vec::new(),
+            module_loop_controls: Vec::new(),
             functions: Vec::new(),
             current_function: None,
+            loop_stack: Vec::new(),
+            next_loop_id: 0,
             next_register: 1,
             register_high_water: 1,
         }
@@ -222,6 +234,22 @@ impl Compiler {
         }
     }
 
+    pub(super) fn record_loop(&mut self, compiled: CompiledLoop) {
+        if let Some(index) = self.current_function {
+            self.functions[index].loops.push(compiled);
+        } else {
+            self.module_loops.push(compiled);
+        }
+    }
+
+    pub(super) fn record_loop_control(&mut self, control: CompiledLoopControl) {
+        if let Some(index) = self.current_function {
+            self.functions[index].loop_controls.push(control);
+        } else {
+            self.module_loop_controls.push(control);
+        }
+    }
+
     pub(super) fn compile_function(
         &mut self,
         name: &str,
@@ -235,6 +263,8 @@ impl Compiler {
             bindings: Vec::new(),
             assignments: Vec::new(),
             ifs: Vec::new(),
+            loops: Vec::new(),
+            loop_controls: Vec::new(),
             register_count: 0,
         });
         let saved_next = self.next_register;
@@ -281,11 +311,13 @@ impl Compiler {
             );
         }
 
+        let saved_loops = core::mem::take(&mut self.loop_stack);
         let result = match body {
             FnBody::Block(block) => self.analyze_block(block),
             FnBody::Expr(expr) => self.analyze_expr(expr),
         };
         let function_high = self.register_high_water;
+        self.loop_stack = saved_loops;
         self.pop_scope();
         self.current_function = saved_current;
         self.next_register = saved_next;

@@ -59,13 +59,11 @@ impl Compiler {
                 }
                 Ok(())
             }
-            StmtKind::Break | StmtKind::Continue => Ok(()),
+            StmtKind::Break => self.analyze_break(statement.span),
+            StmtKind::Continue => self.analyze_continue(statement.span),
             StmtKind::If(if_expr) => self.analyze_if_expr(if_expr),
-            StmtKind::While(while_stmt) => {
-                self.analyze_expr(&while_stmt.condition)?;
-                self.analyze_block(&while_stmt.body)
-            }
-            StmtKind::Loop(loop_stmt) => self.analyze_block(&loop_stmt.body),
+            StmtKind::While(while_stmt) => self.analyze_while(while_stmt),
+            StmtKind::Loop(loop_stmt) => self.analyze_loop(loop_stmt),
             StmtKind::For(for_stmt) => {
                 self.analyze_expr(&for_stmt.iterable)?;
                 self.push_scope();

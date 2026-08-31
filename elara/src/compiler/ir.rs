@@ -109,6 +109,36 @@ impl CompiledIf {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub enum CompiledLoopKind {
+    While {
+        condition: CompiledExpr,
+        truthiness: Truthiness,
+    },
+    Loop,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CompiledLoop {
+    pub id: u32,
+    pub parent: Option<u32>,
+    pub kind: CompiledLoopKind,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoopControlKind {
+    Break,
+    Continue,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CompiledLoopControl {
+    pub kind: LoopControlKind,
+    pub target_loop: u32,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct CompiledPlace {
     pub kind: CompiledPlaceKind,
     pub checks_frozen_table: bool,
@@ -157,6 +187,8 @@ pub struct CompiledFunction {
     pub bindings: Vec<CompiledBinding>,
     pub assignments: Vec<CompiledAssignment>,
     pub ifs: Vec<CompiledIf>,
+    pub loops: Vec<CompiledLoop>,
+    pub loop_controls: Vec<CompiledLoopControl>,
     pub register_count: u8,
 }
 
@@ -173,6 +205,8 @@ pub struct CompiledModule {
     pub functions: Vec<CompiledFunction>,
     pub assignments: Vec<CompiledAssignment>,
     pub ifs: Vec<CompiledIf>,
+    pub loops: Vec<CompiledLoop>,
+    pub loop_controls: Vec<CompiledLoopControl>,
     pub register_count: u8,
 }
 
