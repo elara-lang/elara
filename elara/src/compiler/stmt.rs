@@ -68,16 +68,7 @@ impl Compiler {
                 if matches!(&for_stmt.iterable.kind, ExprKind::Range { .. }) {
                     self.analyze_range_for(for_stmt)
                 } else {
-                    self.analyze_expr(&for_stmt.iterable)?;
-                    self.push_scope();
-                    let result: Result<(), CompileError> = (|| {
-                        for pattern in &for_stmt.bindings.patterns {
-                            self.declare_pattern_symbols(pattern)?;
-                        }
-                        self.analyze_block(&for_stmt.body)
-                    })();
-                    self.pop_scope();
-                    result
+                    self.analyze_iterable_for(for_stmt)
                 }
             }
             StmtKind::Match(match_expr) => self.analyze_match_expr(match_expr),
@@ -365,7 +356,7 @@ impl Compiler {
     }
 }
 
-fn collect_pattern_names(pattern: &Pattern, names: &mut Vec<(String, Span)>) {
+pub(super) fn collect_pattern_names(pattern: &Pattern, names: &mut Vec<(String, Span)>) {
     match &pattern.kind {
         PatternKind::Ident { name, .. } => names.push((name.clone(), pattern.span)),
         PatternKind::Tuple(elements) => {

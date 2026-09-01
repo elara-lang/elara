@@ -132,6 +132,9 @@ impl Compiler {
             ExprKind::Call { .. } => CompiledExprKind::Call,
             ExprKind::Field { .. } => CompiledExprKind::Field,
             ExprKind::Index { .. } => CompiledExprKind::Index,
+            ExprKind::Array(_) => CompiledExprKind::Array,
+            ExprKind::Map(_) => CompiledExprKind::Map,
+            ExprKind::Tuple(_) => CompiledExprKind::Tuple,
             _ => CompiledExprKind::Other,
         };
         Ok(CompiledExpr {
