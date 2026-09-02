@@ -2,7 +2,8 @@ mod common;
 
 use common::parse_ok;
 use elara::compiler::{
-    CompiledExprKind, CompiledLoopKind, ConstValue, LoopControlKind, Truthiness, compile_module,
+    CompiledBlockValue, CompiledExprKind, CompiledLoopKind, ConstValue, LoopControlKind,
+    Truthiness, compile_module,
 };
 use elara::status::ElaraStatus;
 
@@ -124,4 +125,136 @@ fn ping() {\n\
         assert_eq!(error.status, ElaraStatus::ErrSyntax, "source={source}");
         assert_eq!(error.message, message, "source={source}");
     }
+
+    let control_source = "\
+fn with_return(value: int) -> int {\n\
+    defer { 1 }\n\
+    {\n\
+        defer { 2 }\n\
+        if value > 0 {\n\
+            return value\n\
+        }\n\
+        return 0\n\
+    }\n\
+}\n\
+fn break_defer() -> int {\n\
+    defer { 7 }\n\
+    loop {\n\
+        defer { 8 }\n\
+        if true {\n\
+            break\n\
+        }\n\
+    }\n\
+    return 9\n\
+}\n\
+fn continue_defer() {\n\
+    loop {\n\
+        defer { 10 }\n\
+        if true {\n\
+            continue\n\
+        }\n\
+    }\n\
+}\n";
+    let control = compile_source(control_source).expect("return and defer compile");
+    let with_return = control.function("with_return").expect("with_return");
+    assert_eq!(
+        with_return
+            .defers
+            .iter()
+            .map(|defer| defer.id)
+            .collect::<Vec<_>>(),
+        [0, 1]
+    );
+    assert_eq!(with_return.returns.len(), 2);
+    for return_stmt in &with_return.returns {
+        assert_eq!(return_stmt.defer_order, [1, 0]);
+    }
+    assert_eq!(
+        with_return.returns[0].value.as_ref().expect("value").kind,
+        CompiledExprKind::Local {
+            name: "value".to_string(),
+            register: Some(0)
+        }
+    );
+    assert_eq!(
+        with_return.returns[1].value.as_ref().expect("value").kind,
+        CompiledExprKind::Literal(ConstValue::Int(0))
+    );
+
+    let break_defer = control.function("break_defer").expect("break_defer");
+    assert_eq!(
+        break_defer
+            .defers
+            .iter()
+            .map(|defer| defer.id)
+            .collect::<Vec<_>>(),
+        [2, 3]
+    );
+    let break_loop_id = break_defer.loops[0].id;
+    assert_eq!(break_defer.loop_controls.len(), 1);
+    assert_eq!(break_defer.loop_controls[0].kind, LoopControlKind::Break);
+    assert_eq!(break_defer.loop_controls[0].target_loop, break_loop_id);
+    assert_eq!(break_defer.loop_controls[0].defer_order, [3]);
+    assert_eq!(break_defer.returns.len(), 1);
+    assert_eq!(break_defer.returns[0].defer_order, [2]);
+    assert_eq!(
+        break_defer.returns[0].value.as_ref().expect("value").kind,
+        CompiledExprKind::Literal(ConstValue::Int(9))
+    );
+
+    let continue_defer = control.function("continue_defer").expect("continue_defer");
+    assert_eq!(
+        continue_defer
+            .defers
+            .iter()
+            .map(|defer| defer.id)
+            .collect::<Vec<_>>(),
+        [4]
+    );
+    let continue_loop_id = continue_defer.loops[0].id;
+    assert_eq!(continue_defer.loop_controls.len(), 1);
+    assert_eq!(
+        continue_defer.loop_controls[0].kind,
+        LoopControlKind::Continue
+    );
+    assert_eq!(
+        continue_defer.loop_controls[0].target_loop,
+        continue_loop_id
+    );
+    assert_eq!(continue_defer.loop_controls[0].defer_order, [4]);
+    assert!(continue_defer.returns.is_empty());
+
+    for source in [
+        "return\n",
+        "return 1\n",
+        "if true { return }\n",
+        "{ return 1 }\n",
+    ] {
+        let error = compile_source(source).expect_err("return must fail at module top");
+        assert_eq!(error.status, ElaraStatus::ErrSyntax, "source={source}");
+        assert_eq!(error.message, "return outside function", "source={source}");
+    }
+
+    let nested = compile_source(
+        "fn outer() {\n\
+    let f = fn() { return 1 }\n\
+    return 2\n\
+}\n",
+    )
+    .expect("nested function returns compile");
+    let outer = nested.function("outer").expect("outer");
+    assert_eq!(outer.returns.len(), 1);
+    assert_eq!(
+        outer.returns[0].value.as_ref().expect("value").kind,
+        CompiledExprKind::Literal(ConstValue::Int(2))
+    );
+    let inner = nested.function("<anonymous>").expect("inner");
+    assert_eq!(inner.returns.len(), 1);
+    assert_eq!(
+        inner.returns[0].value.as_ref().expect("value").kind,
+        CompiledExprKind::Literal(ConstValue::Int(1))
+    );
+
+    let suppressed = compile_source("let x = if true { 1; }\n").expect("trailing semicolon");
+    assert_eq!(suppressed.ifs[0].then_branch.value, CompiledBlockValue::Nil);
 }

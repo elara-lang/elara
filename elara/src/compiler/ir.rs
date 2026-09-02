@@ -177,6 +177,27 @@ pub struct CompiledLoopControl {
     pub kind: LoopControlKind,
     pub target_loop: u32,
     pub span: Span,
+    pub defer_order: Vec<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum CompiledDeferKind {
+    Block,
+    Binding { name: String },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CompiledDefer {
+    pub id: u32,
+    pub kind: CompiledDeferKind,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CompiledReturn {
+    pub value: Option<CompiledExpr>,
+    pub span: Span,
+    pub defer_order: Vec<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -230,6 +251,8 @@ pub struct CompiledFunction {
     pub ifs: Vec<CompiledIf>,
     pub loops: Vec<CompiledLoop>,
     pub loop_controls: Vec<CompiledLoopControl>,
+    pub defers: Vec<CompiledDefer>,
+    pub returns: Vec<CompiledReturn>,
     pub register_count: u8,
 }
 
@@ -248,6 +271,8 @@ pub struct CompiledModule {
     pub ifs: Vec<CompiledIf>,
     pub loops: Vec<CompiledLoop>,
     pub loop_controls: Vec<CompiledLoopControl>,
+    pub defers: Vec<CompiledDefer>,
+    pub returns: Vec<CompiledReturn>,
     pub register_count: u8,
 }
 

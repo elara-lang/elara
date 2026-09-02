@@ -1,9 +1,9 @@
 use std::collections::BTreeSet;
 
 use crate::ast::{
-    AssignOp, BindingKind, Block, DeferBody, EnumPatternPayload, ExportItem, Expr, ExprKind,
-    FnDecl, ImportKind, ImportStmt, MatchArmBody, MatchExpr, Pattern, PatternKind, Span, Stmt,
-    StmtKind, VarDecl,
+    AssignOp, BindingKind, Block, EnumPatternPayload, ExportItem, Expr, ExprKind, FnDecl,
+    ImportKind, ImportStmt, MatchArmBody, MatchExpr, Pattern, PatternKind, Span, Stmt, StmtKind,
+    VarDecl,
 };
 
 use super::{
@@ -49,16 +49,8 @@ impl Compiler {
                 ExportItem::Fn(decl) => self.compile_declared_function(decl),
                 ExportItem::Var(var) => self.analyze_var_decl(var),
             },
-            StmtKind::Defer(defer) => match &defer.body {
-                DeferBody::Block(block) => self.analyze_block(block),
-                DeferBody::Var(var) => self.analyze_var_decl(var),
-            },
-            StmtKind::Return(value) => {
-                if let Some(value) = value {
-                    self.analyze_expr(value)?;
-                }
-                Ok(())
-            }
+            StmtKind::Defer(defer) => self.analyze_defer(defer),
+            StmtKind::Return(value) => self.analyze_return(statement.span, value.as_deref()),
             StmtKind::Break => self.analyze_break(statement.span),
             StmtKind::Continue => self.analyze_continue(statement.span),
             StmtKind::If(if_expr) => self.analyze_if_expr(if_expr),
