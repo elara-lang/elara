@@ -2,8 +2,11 @@ use core::fmt;
 
 use crate::ast::{EnumPatternPayload, Literal, Pattern, PatternKind};
 use crate::status::ElaraStatus;
+use crate::types::decl::ModuleTypes;
+use crate::types::runtime::{matches_runtime_type, resolve_runtime_type};
 use crate::value::{
     ObjArray, ObjEnum, ObjEnumType, ObjString, ObjStruct, ObjStructType, ObjTuple, ObjType, Value,
+    int_eq_float,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,34 +36,76 @@ pub fn bind_destructuring(
     pattern: &Pattern,
     value: Value,
 ) -> Result<Vec<(String, Value)>, PatternBindError> {
+    bind_destructuring_with_types(pattern, value, None)
+}
+
+pub fn bind_destructuring_with_types(
+    pattern: &Pattern,
+    value: Value,
+    types: Option<&ModuleTypes>,
+) -> Result<Vec<(String, Value)>, PatternBindError> {
     let mut bindings = Vec::new();
-    if match_pattern(pattern, value, &mut bindings) {
+    if match_pattern(pattern, value, types, &mut bindings) {
         Ok(bindings)
     } else {
         Err(PatternBindError::runtime("Pattern match failed"))
     }
 }
 
-fn match_pattern(pattern: &Pattern, value: Value, bindings: &mut Vec<(String, Value)>) -> bool {
+#[must_use]
+pub fn match_pattern_bindings(
+    pattern: &Pattern,
+    value: Value,
+    types: &ModuleTypes,
+) -> Option<Vec<(String, Value)>> {
+    let mut bindings = Vec::new();
+    if match_pattern(pattern, value, Some(types), &mut bindings) {
+        Some(bindings)
+    } else {
+        None
+    }
+}
+
+fn match_pattern(
+    pattern: &Pattern,
+    value: Value,
+    types: Option<&ModuleTypes>,
+    bindings: &mut Vec<(String, Value)>,
+) -> bool {
     match &pattern.kind {
         PatternKind::Wildcard => true,
-        PatternKind::Ident { name, .. } => {
+        PatternKind::Ident { name, ty } => {
+            if let Some(ty) = ty {
+                let Some(types) = types else {
+                    return false;
+                };
+                let Ok(expected) = resolve_runtime_type(ty, types) else {
+                    return false;
+                };
+                if !matches_runtime_type(value, &expected) {
+                    return false;
+                }
+            }
             bindings.push((name.clone(), value));
             true
         }
         PatternKind::Literal(literal) => literal_matches(literal, value),
-        PatternKind::Tuple(elements) => match_tuple(elements, value, bindings),
-        PatternKind::Array { elements, rest } => match_array(elements, rest, value, bindings),
-        PatternKind::Struct { name, fields, .. } => match_struct(name, fields, value, bindings),
+        PatternKind::Tuple(elements) => match_tuple(elements, value, types, bindings),
+        PatternKind::Array { elements, rest } => {
+            match_array(elements, rest, value, types, bindings)
+        }
+        PatternKind::Struct { name, fields, .. } => {
+            match_struct(name, fields, value, types, bindings)
+        }
         PatternKind::Enum {
             type_name,
             variant,
             payload,
-        } => match_enum(type_name, variant, payload, value, bindings),
+        } => match_enum(type_name, variant, payload, value, types, bindings),
         PatternKind::Or(alternatives) => {
             for alternative in alternatives {
                 let mut trial = Vec::new();
-                if match_pattern(alternative, value, &mut trial) {
+                if match_pattern(alternative, value, types, &mut trial) {
                     bindings.extend(trial);
                     return true;
                 }
@@ -74,9 +119,25 @@ fn literal_matches(literal: &Literal, value: Value) -> bool {
     match literal {
         Literal::Nil => value.is_nil(),
         Literal::Bool(expected) => value.is_bool() && value.as_bool() == *expected,
-        Literal::Int(expected) => value.to_i64() == Some(*expected),
+        Literal::Int(expected) => {
+            if value.is_int() {
+                value.to_i64() == Some(*expected)
+            } else if value.is_float() {
+                int_eq_float(*expected, value.as_f64())
+            } else {
+                false
+            }
+        }
         Literal::Float(expected) => {
-            value.is_float() && (value.as_f64() == *expected || expected.is_nan())
+            if value.is_float() {
+                value.as_f64() == *expected
+            } else if value.is_int() {
+                value
+                    .to_i64()
+                    .is_some_and(|integer| int_eq_float(integer, *expected))
+            } else {
+                false
+            }
         }
         Literal::String(expected) => {
             if !value.is_obj_type(ObjType::String) {
@@ -90,7 +151,12 @@ fn literal_matches(literal: &Literal, value: Value) -> bool {
     }
 }
 
-fn match_tuple(elements: &[Pattern], value: Value, bindings: &mut Vec<(String, Value)>) -> bool {
+fn match_tuple(
+    elements: &[Pattern],
+    value: Value,
+    types: Option<&ModuleTypes>,
+    bindings: &mut Vec<(String, Value)>,
+) -> bool {
     if !value.is_obj_type(ObjType::Tuple) {
         return false;
     }
@@ -101,7 +167,7 @@ fn match_tuple(elements: &[Pattern], value: Value, bindings: &mut Vec<(String, V
         return false;
     }
     for (element, element_value) in elements.iter().zip(values) {
-        if !match_pattern(element, *element_value, bindings) {
+        if !match_pattern(element, *element_value, types, bindings) {
             return false;
         }
     }
@@ -112,6 +178,7 @@ fn match_array(
     elements: &[Pattern],
     rest: &Option<Option<String>>,
     value: Value,
+    types: Option<&ModuleTypes>,
     bindings: &mut Vec<(String, Value)>,
 ) -> bool {
     if !value.is_obj_type(ObjType::Array) {
@@ -139,7 +206,7 @@ fn match_array(
         // SAFETY: `index < elements.len() <= len` and `data` owns at least
         // `len` initialized Value slots.
         let element_value = unsafe { *data.add(index) };
-        if !match_pattern(element, element_value, bindings) {
+        if !match_pattern(element, element_value, types, bindings) {
             return false;
         }
     }
@@ -153,6 +220,7 @@ fn match_struct(
     name: &str,
     fields: &[crate::ast::FieldPattern],
     value: Value,
+    types: Option<&ModuleTypes>,
     bindings: &mut Vec<(String, Value)>,
 ) -> bool {
     if !value.is_obj_type(ObjType::Struct) {
@@ -177,7 +245,7 @@ fn match_struct(
         let Some(field_value) = values.get(index) else {
             return false;
         };
-        if !match_pattern(&field.pattern, *field_value, bindings) {
+        if !match_pattern(&field.pattern, *field_value, types, bindings) {
             return false;
         }
     }
@@ -189,6 +257,7 @@ fn match_enum(
     variant_name: &str,
     payload: &EnumPatternPayload,
     value: Value,
+    types: Option<&ModuleTypes>,
     bindings: &mut Vec<(String, Value)>,
 ) -> bool {
     if !value.is_obj_type(ObjType::Enum) {
@@ -219,7 +288,7 @@ fn match_enum(
                 return false;
             }
             for (element, field_value) in elements.iter().zip(payload_values) {
-                if !match_pattern(element, *field_value, bindings) {
+                if !match_pattern(element, *field_value, types, bindings) {
                     return false;
                 }
             }
@@ -233,7 +302,7 @@ fn match_enum(
                 let Some(field_value) = payload_values.get(index) else {
                     return false;
                 };
-                if !match_pattern(&field.pattern, *field_value, bindings) {
+                if !match_pattern(&field.pattern, *field_value, types, bindings) {
                     return false;
                 }
             }

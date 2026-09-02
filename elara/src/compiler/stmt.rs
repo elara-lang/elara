@@ -328,6 +328,12 @@ impl Compiler {
         &mut self,
         match_expr: &MatchExpr,
     ) -> Result<(), CompileError> {
+        if match_expr.arms.is_empty() {
+            return Err(CompileError::syntax(
+                "match requires at least one arm",
+                match_expr.span,
+            ));
+        }
         self.analyze_expr(&match_expr.subject)?;
         for arm in &match_expr.arms {
             self.push_scope();
