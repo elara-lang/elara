@@ -1,4 +1,5 @@
 mod common;
+mod compiler_pattern_cases;
 
 use core::mem::size_of;
 use core::ptr::{NonNull, null_mut};
@@ -10,7 +11,9 @@ use elara::compiler::{
 };
 use elara::gc::GcAllocator;
 use elara::status::ElaraStatus;
-use elara::value::{GcHeader, ObjArray, ObjTuple, ObjType, Value};
+use elara::value::{
+    GcHeader, InternPool, ObjArray, ObjEnum, ObjString, ObjStruct, ObjTuple, ObjType, Value,
+};
 
 fn pattern_contains(pattern: &Pattern, name: &str) -> bool {
     match &pattern.kind {
@@ -81,7 +84,9 @@ fn array_values(value: Value) -> Vec<Value> {
 #[test]
 fn tuple_array_struct_and_enum_patterns_bind_fields_payloads_and_rest_slices() {
     let module = parse_ok(
-        "let tuple = (1, 2)\n\
+        "type Point = struct { x: int, y: int }\n\
+type Shape = enum { Circle(radius: float), Rect(width: float, height: float), None }\n\
+let tuple = (1, 2)\n\
 let array = [1, 2, 3]\n\
 let (a, b) = tuple\n\
 let (only,) = (5,)\n\
@@ -90,10 +95,31 @@ let [head, ..tail] = array\n\
 let [start, ..] = array\n\
 let [..everything] = array\n\
 let [..] = array\n\
-let [] = array\n",
+let [] = array\n\
+var origin = Point { x: 5, y: 6 }\n\
+var shape = Shape.Circle(1.5)\n\
+var shape_none = Shape.None\n\
+let Point { x, y } = origin\n\
+let Point { x: px, .. } = origin\n\
+let Shape.Circle(r1) = shape\n\
+let Shape.Circle { radius: r2 } = shape\n\
+let Shape.None = shape_none\n",
     );
     let compiled = compile_module(&module).expect("tuple and array patterns compile");
-    for name in ["a", "b", "first", "head", "tail", "start", "everything"] {
+    for name in [
+        "a",
+        "b",
+        "first",
+        "head",
+        "tail",
+        "start",
+        "everything",
+        "x",
+        "y",
+        "px",
+        "r1",
+        "r2",
+    ] {
         let binding = compiled.binding(name).expect(name);
         assert!(!binding.mutable, "{name} must be immutable");
     }
@@ -253,13 +279,27 @@ let [] = array\n",
     assert_pattern_failure(bind_destructuring(&empty_pattern.pattern, array_value));
     assert_eq!(array.len, 1);
 
+    let mut pool = InternPool::new(1);
+    compiler_pattern_cases::check_struct_and_enum_patterns(
+        &module,
+        &mut alloc,
+        &mut all_objects,
+        &mut pool,
+    );
+    compiler_pattern_cases::check_diagnostics();
+
     // SAFETY: Every object on `all_objects` was allocated through `alloc` by
-    // tuple or array constructors.
+    // tuple, array, struct, enum, or string constructors.
     unsafe {
         let mut current = all_objects;
         while !current.is_null() {
             let next = (*current).next;
             match (*current).obj_type {
+                ObjType::String => {
+                    let string = current.cast::<ObjString>();
+                    let bytes = ObjString::alloc_size((*string).byte_len as usize);
+                    alloc.free_bytes(current.cast::<u8>(), bytes);
+                }
                 ObjType::Tuple => {
                     let tuple = current.cast::<ObjTuple>();
                     let bytes = ObjTuple::alloc_size((*tuple).len as usize);
@@ -275,10 +315,29 @@ let [] = array\n",
                     }
                     alloc.free_bytes(current.cast::<u8>(), size_of::<ObjArray>());
                 }
+                ObjType::Struct => {
+                    let instance = current.cast::<ObjStruct>();
+                    let field_count = if (*instance).ty.is_null() {
+                        0
+                    } else {
+                        (*(*instance).ty).field_count as usize
+                    };
+                    alloc.free_bytes(current.cast::<u8>(), ObjStruct::alloc_size(field_count));
+                }
+                ObjType::Enum => {
+                    let instance = current.cast::<ObjEnum>();
+                    let field_count = if (*instance).ty.is_null() {
+                        0
+                    } else {
+                        (*(*instance).ty).variant_field_count((*instance).variant)
+                    };
+                    alloc.free_bytes(current.cast::<u8>(), ObjEnum::alloc_size(field_count));
+                }
                 _ => {}
             }
             current = next;
         }
     }
+    pool.clear_buckets(&mut alloc);
     assert_eq!(alloc.bytes_allocated, 0);
 }

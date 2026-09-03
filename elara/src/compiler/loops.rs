@@ -167,6 +167,7 @@ impl Compiler {
         &mut self,
         pattern: &Pattern,
     ) -> Result<Vec<CompiledIterableBinding>, CompileError> {
+        super::validate_pattern(pattern, &self.types)?;
         let mut names = Vec::new();
         collect_pattern_names(pattern, &mut names);
         let mut seen = std::collections::BTreeSet::new();
