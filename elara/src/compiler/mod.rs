@@ -17,7 +17,8 @@ mod returns;
 mod stmt;
 
 pub use destructure::{
-    PatternBindError, bind_destructuring, bind_destructuring_with_types, match_pattern_bindings,
+    MatchAllocator, PatternBindError, bind_destructuring, bind_destructuring_with_allocator,
+    bind_destructuring_with_types, match_pattern_bindings, match_pattern_bindings_with_allocator,
 };
 pub use error::CompileError;
 pub use ir::{
@@ -28,7 +29,9 @@ pub use ir::{
     CompiledRangeBinding, CompiledReturn, ConstValue, LoopControlKind, Truthiness,
 };
 pub use iterable::{IterableError, IterableItem, IterableIterator, IterableValue};
-pub use matcher::{MatchArm, MatchRuntimeError, MatchSuccess, evaluate_match};
+pub use matcher::{
+    MatchArm, MatchRuntimeError, MatchSuccess, evaluate_match, evaluate_match_with_allocator,
+};
 pub use place::{PlaceError, check_array_write_index, check_table_write_target};
 pub use range::{RangeError, RangeIterator, RangeNumber};
 
