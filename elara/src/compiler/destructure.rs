@@ -1,10 +1,10 @@
 use core::fmt;
 
-use crate::ast::{EnumPatternPayload, Literal, Pattern, PatternKind};
+use crate::ast::{EnumPatternPayload, Literal, Pattern, PatternKind, VarDecl};
 use crate::gc::GcAllocator;
 use crate::status::ElaraStatus;
 use crate::types::decl::ModuleTypes;
-use crate::types::runtime::{matches_runtime_type, resolve_runtime_type};
+use crate::types::runtime::{matches_runtime_type, resolve_runtime_type, value_type_name};
 use crate::value::{
     GcHeader, ObjArray, ObjEnum, ObjEnumType, ObjString, ObjStruct, ObjStructType, ObjTuple,
     ObjType, Value, int_eq_float,
@@ -71,6 +71,59 @@ pub fn bind_destructuring_with_allocator(
     } else {
         Err(PatternBindError::runtime("Pattern match failed"))
     }
+}
+
+pub fn bind_declaration(
+    var: &VarDecl,
+    value: Value,
+    types: &ModuleTypes,
+    allocator: Option<&mut MatchAllocator<'_>>,
+) -> Result<Vec<(String, Value)>, PatternBindError> {
+    if let Some(ty) = &var.type_ann {
+        let expected = resolve_runtime_type(ty, types).map_err(|error| PatternBindError {
+            status: error.status,
+            message: error.message,
+        })?;
+        if !matches_runtime_type(value, &expected) {
+            return Err(PatternBindError::runtime(format!(
+                "Type mismatch: expected {}, got {}",
+                expected.render(),
+                value_type_name(value)
+            )));
+        }
+    }
+    bind_patterns(
+        std::slice::from_ref(&var.pattern),
+        std::slice::from_ref(&value),
+        types,
+        allocator,
+    )
+}
+
+pub fn bind_patterns(
+    patterns: &[Pattern],
+    values: &[Value],
+    types: &ModuleTypes,
+    mut allocator: Option<&mut MatchAllocator<'_>>,
+) -> Result<Vec<(String, Value)>, PatternBindError> {
+    if patterns.len() != values.len() {
+        return Err(PatternBindError::runtime("Pattern match failed"));
+    }
+    let mut committed = Vec::new();
+    for (pattern, value) in patterns.iter().zip(values) {
+        let mut trial = Vec::new();
+        if !match_pattern(
+            pattern,
+            *value,
+            Some(types),
+            allocator.as_deref_mut(),
+            &mut trial,
+        ) {
+            return Err(PatternBindError::runtime("Pattern match failed"));
+        }
+        committed.extend(trial);
+    }
+    Ok(committed)
 }
 
 #[must_use]
