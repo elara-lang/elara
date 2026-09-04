@@ -24,6 +24,17 @@ pub fn validate_pattern(pattern: &Pattern, types: &ModuleTypes) -> Result<(), Co
             Ok(())
         }
         PatternKind::Or(alternatives) => {
+            if let Some(first) = alternatives.first() {
+                let first_names = pattern_bound_names(first);
+                for alternative in &alternatives[1..] {
+                    if pattern_bound_names(alternative) != first_names {
+                        return Err(syntax_error(
+                            "Alternative patterns must bind the same names",
+                            pattern.span,
+                        ));
+                    }
+                }
+            }
             for alternative in alternatives {
                 validate_pattern(alternative, types)?;
             }
@@ -99,6 +110,57 @@ pub fn validate_pattern(pattern: &Pattern, types: &ModuleTypes) -> Result<(), Co
                     types,
                     pattern.span,
                 ),
+            }
+        }
+    }
+}
+
+fn pattern_bound_names(pattern: &Pattern) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    collect_bound_names(pattern, &mut names);
+    names
+}
+
+fn collect_bound_names(pattern: &Pattern, names: &mut BTreeSet<String>) {
+    match &pattern.kind {
+        PatternKind::Wildcard | PatternKind::Literal(_) => {}
+        PatternKind::Ident { name, .. } => {
+            names.insert(name.clone());
+        }
+        PatternKind::Tuple(elements) => {
+            for element in elements {
+                collect_bound_names(element, names);
+            }
+        }
+        PatternKind::Array { elements, rest } => {
+            for element in elements {
+                collect_bound_names(element, names);
+            }
+            if let Some(Some(name)) = rest {
+                names.insert(name.clone());
+            }
+        }
+        PatternKind::Struct { fields, .. } => {
+            for field in fields {
+                collect_bound_names(&field.pattern, names);
+            }
+        }
+        PatternKind::Enum { payload, .. } => match payload {
+            EnumPatternPayload::Unit => {}
+            EnumPatternPayload::Tuple(elements) => {
+                for element in elements {
+                    collect_bound_names(element, names);
+                }
+            }
+            EnumPatternPayload::Struct { fields, .. } => {
+                for field in fields {
+                    collect_bound_names(&field.pattern, names);
+                }
+            }
+        },
+        PatternKind::Or(alternatives) => {
+            for alternative in alternatives {
+                collect_bound_names(alternative, names);
             }
         }
     }
