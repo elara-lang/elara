@@ -1,7 +1,9 @@
 use core::fmt;
 
+use crate::ast::{FnParams, TypeExpr};
 use crate::status::ElaraStatus;
-use crate::types::runtime::value_type_name;
+use crate::types::decl::ModuleTypes;
+use crate::types::runtime::{check_runtime_value, resolve_runtime_type, value_type_name};
 use crate::value::{ObjString, ObjTable, ObjType, Value};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,6 +54,71 @@ pub fn dispatch_call(
         "Attempt to call a non-function value ({})",
         value_type_name(callee)
     )))
+}
+
+pub fn check_arity(fixed_params: usize, variadic: bool, arg_count: usize) -> Result<(), CallError> {
+    if variadic {
+        if arg_count < fixed_params {
+            return Err(CallError::runtime(format!(
+                "Wrong number of arguments: expected at least {fixed_params}, got {arg_count}"
+            )));
+        }
+        Ok(())
+    } else if arg_count != fixed_params {
+        Err(CallError::runtime(format!(
+            "Wrong number of arguments: expected {fixed_params}, got {arg_count}"
+        )))
+    } else {
+        Ok(())
+    }
+}
+
+pub fn check_parameters(
+    params: &FnParams,
+    values: &[Value],
+    types: &ModuleTypes,
+) -> Result<(), CallError> {
+    for (param, value) in params.params.iter().zip(values) {
+        if let Some(annotation) = &param.ty {
+            check_annotation(*value, annotation, types)?;
+        }
+    }
+    Ok(())
+}
+
+pub fn check_call_arguments(
+    params: &FnParams,
+    values: &[Value],
+    types: &ModuleTypes,
+) -> Result<(), CallError> {
+    check_arity(params.params.len(), params.variadic.is_some(), values.len())?;
+    check_parameters(params, values, types)
+}
+
+pub fn check_return_value(
+    annotation: Option<&TypeExpr>,
+    value: Value,
+    types: &ModuleTypes,
+) -> Result<(), CallError> {
+    if let Some(annotation) = annotation {
+        check_annotation(value, annotation, types)?;
+    }
+    Ok(())
+}
+
+fn check_annotation(
+    value: Value,
+    annotation: &TypeExpr,
+    types: &ModuleTypes,
+) -> Result<(), CallError> {
+    let expected = resolve_runtime_type(annotation, types).map_err(|error| CallError {
+        status: error.status,
+        message: error.message,
+    })?;
+    check_runtime_value(value, &expected).map_err(|error| CallError {
+        status: error.status,
+        message: error.message,
+    })
 }
 
 #[must_use]
