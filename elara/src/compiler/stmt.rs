@@ -191,6 +191,7 @@ impl Compiler {
                 const_value: value,
                 initialized_to_nil: var.kind != BindingKind::Const && var.init.is_none(),
                 scope_depth,
+                fresh_per_iteration: !self.loop_stack.is_empty(),
             });
         }
         Ok(())
@@ -206,6 +207,7 @@ impl Compiler {
         match &target.kind {
             ExprKind::Ident(name) => {
                 let symbol = self.resolve_identifier(name, target.span)?;
+                self.record_capture(name);
                 match symbol.kind {
                     SymbolKind::Var => {}
                     SymbolKind::Let => {

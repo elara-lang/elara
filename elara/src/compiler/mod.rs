@@ -5,6 +5,7 @@ use crate::types::decl::ModuleTypes;
 use crate::types::resolve_module;
 
 mod callable;
+mod closure;
 mod destructure;
 mod error;
 mod expr;
@@ -24,6 +25,7 @@ pub use callable::{
     CallError, CallInvoker, check_arity, check_call_arguments, check_parameters,
     check_return_value, dispatch_call, is_callable_value,
 };
+pub use closure::{CellId, CellStore, ClosureCapture, ClosureError, ClosureValue};
 pub use destructure::{
     MatchAllocator, PatternBindError, bind_declaration, bind_destructuring,
     bind_destructuring_with_allocator, bind_destructuring_with_types, bind_patterns,
@@ -32,11 +34,11 @@ pub use destructure::{
 pub use error::CompileError;
 pub use ir::{
     AssignmentStep, CallStep, CompiledArgument, CompiledAssignment, CompiledBinding,
-    CompiledBlockValue, CompiledBranch, CompiledCall, CompiledDefer, CompiledDeferKind,
-    CompiledElseBranch, CompiledExpr, CompiledExprKind, CompiledFunction, CompiledIf,
-    CompiledIterableBinding, CompiledIterableBindings, CompiledLoop, CompiledLoopControl,
-    CompiledLoopKind, CompiledModule, CompiledPlace, CompiledPlaceKind, CompiledRangeBinding,
-    CompiledReturn, ConstValue, LoopControlKind, Truthiness,
+    CompiledBlockValue, CompiledBranch, CompiledCall, CompiledCapture, CompiledDefer,
+    CompiledDeferKind, CompiledElseBranch, CompiledExpr, CompiledExprKind, CompiledFunction,
+    CompiledIf, CompiledIterableBinding, CompiledIterableBindings, CompiledLoop,
+    CompiledLoopControl, CompiledLoopKind, CompiledModule, CompiledPlace, CompiledPlaceKind,
+    CompiledRangeBinding, CompiledReturn, ConstValue, LoopControlKind, Truthiness,
 };
 pub use iterable::{IterableError, IterableItem, IterableIterator, IterableValue};
 pub use matcher::{
@@ -67,11 +69,19 @@ pub(super) struct Symbol {
     pub(super) const_value: Option<ConstValue>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ScopeOwner {
+    Prelude,
+    Module,
+    Function(usize),
+}
+
 #[derive(Debug)]
 pub(super) struct Scope {
     pub(super) bindings: BTreeMap<String, Symbol>,
     pub(super) saved_register: u8,
     pub(super) defers: Vec<u32>,
+    pub(super) owner: ScopeOwner,
 }
 
 pub(super) struct Compiler {
@@ -187,10 +197,15 @@ impl Compiler {
     }
 
     pub(super) fn push_scope(&mut self) {
+        let owner = match self.current_function {
+            Some(index) => ScopeOwner::Function(index),
+            None => ScopeOwner::Module,
+        };
         self.scopes.push(Scope {
             bindings: BTreeMap::new(),
             saved_register: self.next_register,
             defers: Vec::new(),
+            owner,
         });
     }
 
@@ -217,12 +232,45 @@ impl Compiler {
     }
 
     pub(super) fn lookup_symbol(&self, name: &str) -> Option<Symbol> {
+        self.lookup_symbol_with_owner(name)
+            .map(|(symbol, _)| symbol)
+    }
+
+    fn lookup_symbol_with_owner(&self, name: &str) -> Option<(Symbol, ScopeOwner)> {
         for scope in self.scopes.iter().rev() {
             if let Some(symbol) = scope.bindings.get(name) {
-                return Some(symbol.clone());
+                return Some((symbol.clone(), scope.owner));
             }
         }
         None
+    }
+
+    pub(super) fn record_capture(&mut self, name: &str) {
+        let Some(current) = self.current_function else {
+            return;
+        };
+        let Some((symbol, owner)) = self.lookup_symbol_with_owner(name) else {
+            return;
+        };
+        if !matches!(symbol.kind, SymbolKind::Let | SymbolKind::Var) {
+            return;
+        }
+        let captured = match owner {
+            ScopeOwner::Prelude => false,
+            ScopeOwner::Module => true,
+            ScopeOwner::Function(index) => index != current,
+        };
+        if !captured {
+            return;
+        }
+        let captures = &mut self.functions[current].captures;
+        if !captures.iter().any(|capture| capture.name == name) {
+            captures.push(CompiledCapture {
+                name: name.to_string(),
+                register: symbol.register,
+                mutable: symbol.kind == SymbolKind::Var,
+            });
+        }
     }
 
     pub(super) fn is_pending(&self, name: &str) -> bool {
@@ -343,6 +391,7 @@ impl Compiler {
             name: name.to_string(),
             fixed_params,
             variadic,
+            captures: Vec::new(),
             bindings: Vec::new(),
             assignments: Vec::new(),
             ifs: Vec::new(),
@@ -357,8 +406,8 @@ impl Compiler {
         let saved_high = self.register_high_water;
         let saved_current = self.current_function;
         let saved_function_scope = self.current_function_scope;
-        self.push_scope();
         self.current_function = Some(function_index);
+        self.push_scope();
         self.current_function_scope = Some(self.scopes.len() - 1);
         self.next_register = u8::from(method_type.is_some());
         self.register_high_water = self.next_register.max(1);
@@ -434,5 +483,6 @@ fn prelude_scope() -> Scope {
         bindings,
         saved_register: 0,
         defers: Vec::new(),
+        owner: ScopeOwner::Prelude,
     }
 }
