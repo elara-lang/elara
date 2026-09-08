@@ -8,7 +8,16 @@ use super::{
 impl Compiler {
     pub(super) fn analyze_expr(&mut self, expr: &Expr) -> Result<(), CompileError> {
         match &expr.kind {
-            ExprKind::Literal(_) | ExprKind::SelfExpr => Ok(()),
+            ExprKind::Literal(_) => Ok(()),
+            ExprKind::SelfExpr => {
+                if self.current_method.is_none() {
+                    return Err(CompileError::syntax(
+                        "self is only valid inside a method",
+                        expr.span,
+                    ));
+                }
+                Ok(())
+            }
             ExprKind::Ident(name) => {
                 let _ = self.resolve_identifier(name, expr.span)?;
                 self.record_capture(name);

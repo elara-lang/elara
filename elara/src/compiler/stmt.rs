@@ -75,6 +75,15 @@ impl Compiler {
         decl: &FnDecl,
     ) -> Result<(), CompileError> {
         let at_module_top = self.current_function.is_none() && self.scopes.len() == 2;
+        if decl.method_type.is_some() {
+            if !at_module_top {
+                return Err(CompileError::syntax(
+                    "Method declarations are only allowed at module top level",
+                    decl.span,
+                ));
+            }
+            return self.compile_declared_function(decl);
+        }
         let hoisted_module = at_module_top && self.module_hoisted_functions.contains(&decl.name);
         if !hoisted_module {
             if self.current_scope_contains(&decl.name) {
@@ -318,6 +327,7 @@ impl Compiler {
                 });
                 Ok(())
             }
+            ExprKind::SelfExpr => Err(CompileError::syntax("Cannot assign to 'self'", target.span)),
             _ => Err(CompileError::syntax(
                 "Invalid assignment target",
                 target.span,

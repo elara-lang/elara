@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ast::{ExportItem, FnBody, FnParams, Module, Span, StmtKind};
-use crate::types::decl::ModuleTypes;
+use crate::status::ElaraStatus;
+use crate::types::decl::{ModuleTypes, TypeDeclKind, is_builtin_type};
 use crate::types::resolve_module;
 
 mod callable;
@@ -15,6 +16,7 @@ mod ir;
 mod iterable;
 mod loops;
 mod matcher;
+mod methods;
 mod pattern_validate;
 mod place;
 mod range;
@@ -44,6 +46,7 @@ pub use iterable::{IterableError, IterableItem, IterableIterator, IterableValue}
 pub use matcher::{
     MatchArm, MatchRuntimeError, MatchSuccess, evaluate_match, evaluate_match_with_allocator,
 };
+pub use methods::{ARRAY_METHODS, MethodError, ResolvedMethod, resolve_method};
 pub use pattern_validate::validate_pattern;
 pub use place::{PlaceError, check_array_write_index, check_table_write_target};
 pub use range::{RangeError, RangeIterator, RangeNumber};
@@ -100,6 +103,7 @@ pub(super) struct Compiler {
     pub(super) functions: Vec<CompiledFunction>,
     pub(super) current_function: Option<usize>,
     pub(super) current_function_scope: Option<usize>,
+    pub(super) current_method: Option<String>,
     pub(super) loop_stack: Vec<u32>,
     pub(super) loop_scope_stack: Vec<usize>,
     pub(super) next_loop_id: u32,
@@ -119,6 +123,7 @@ pub fn compile_module(module: &Module) -> Result<CompiledModule, CompileError> {
     compiler.scopes.push(prelude_scope());
     compiler.push_scope();
     compiler.hoist_functions(module)?;
+    compiler.collect_methods(module)?;
     for statement in &module.statements {
         compiler.analyze_statement(statement)?;
     }
@@ -156,6 +161,7 @@ impl Compiler {
             functions: Vec::new(),
             current_function: None,
             current_function_scope: None,
+            current_method: None,
             loop_stack: Vec::new(),
             loop_scope_stack: Vec::new(),
             next_loop_id: 0,
@@ -168,9 +174,9 @@ impl Compiler {
     fn hoist_functions(&mut self, module: &Module) -> Result<(), CompileError> {
         for statement in &module.statements {
             let declaration = match &statement.kind {
-                StmtKind::Fn(decl) => Some(decl.as_ref()),
+                StmtKind::Fn(decl) if decl.method_type.is_none() => Some(decl.as_ref()),
                 StmtKind::Export(export) => match &export.item {
-                    ExportItem::Fn(decl) => Some(decl.as_ref()),
+                    ExportItem::Fn(decl) if decl.method_type.is_none() => Some(decl.as_ref()),
                     _ => None,
                 },
                 _ => None,
@@ -194,6 +200,58 @@ impl Compiler {
             }
         }
         Ok(())
+    }
+
+    fn collect_methods(&mut self, module: &Module) -> Result<(), CompileError> {
+        let mut seen = BTreeSet::new();
+        for statement in &module.statements {
+            let declaration = match &statement.kind {
+                StmtKind::Fn(decl) => Some(decl.as_ref()),
+                StmtKind::Export(export) => match &export.item {
+                    ExportItem::Fn(decl) => Some(decl.as_ref()),
+                    _ => None,
+                },
+                _ => None,
+            };
+            let Some(decl) = declaration else {
+                continue;
+            };
+            let Some(method_type) = &decl.method_type else {
+                continue;
+            };
+            self.validate_method_type(method_type, decl.span)?;
+            if !seen.insert((method_type.clone(), decl.name.clone())) {
+                return Err(CompileError::at(
+                    ElaraStatus::ErrType,
+                    format!("Duplicate method '{}' on type '{}'", decl.name, method_type),
+                    decl.span,
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_method_type(&self, type_name: &str, span: Span) -> Result<(), CompileError> {
+        match self.types.get(type_name) {
+            Some(declaration) => match &declaration.kind {
+                TypeDeclKind::Struct(_) | TypeDeclKind::Enum(_) => Ok(()),
+                TypeDeclKind::Alias(_) => Err(CompileError::at(
+                    ElaraStatus::ErrType,
+                    format!("{type_name} is not a struct or enum"),
+                    span,
+                )),
+            },
+            None if is_builtin_type(type_name) => Err(CompileError::at(
+                ElaraStatus::ErrType,
+                format!("{type_name} is not a struct or enum"),
+                span,
+            )),
+            None => Err(CompileError::at(
+                ElaraStatus::ErrType,
+                format!("Unknown type '{type_name}'"),
+                span,
+            )),
+        }
     }
 
     pub(super) fn push_scope(&mut self) {
@@ -389,6 +447,7 @@ impl Compiler {
         let variadic = params.variadic.is_some();
         self.functions.push(CompiledFunction {
             name: name.to_string(),
+            method_type: method_type.map(str::to_string),
             fixed_params,
             variadic,
             captures: Vec::new(),
@@ -406,9 +465,13 @@ impl Compiler {
         let saved_high = self.register_high_water;
         let saved_current = self.current_function;
         let saved_function_scope = self.current_function_scope;
+        let saved_method = self.current_method.clone();
         self.current_function = Some(function_index);
         self.push_scope();
         self.current_function_scope = Some(self.scopes.len() - 1);
+        if let Some(method_type) = method_type {
+            self.current_method = Some(method_type.to_string());
+        }
         self.next_register = u8::from(method_type.is_some());
         self.register_high_water = self.next_register.max(1);
 
@@ -460,6 +523,7 @@ impl Compiler {
         self.pop_scope();
         self.current_function = saved_current;
         self.current_function_scope = saved_function_scope;
+        self.current_method = saved_method;
         self.next_register = saved_next;
         self.register_high_water = saved_high;
         self.functions[function_index].register_count = function_high;
