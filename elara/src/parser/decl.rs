@@ -64,6 +64,11 @@ impl<'a> Parser<'a> {
             loop {
                 if self.check(TokenKind::Ellipsis) {
                     let ellipsis = self.advance();
+                    if self.current.kind != TokenKind::Ident {
+                        return Err(
+                            self.exact_error(&self.current, "Variadic parameter requires a name")
+                        );
+                    }
                     let name = self.expect_ident("variadic parameter name")?;
                     let ty = if self.eat(TokenKind::Colon) {
                         Some(self.parse_type_expr()?)
