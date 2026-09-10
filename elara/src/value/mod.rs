@@ -1,9 +1,14 @@
+pub mod array;
 pub mod nan;
 pub mod objects;
 pub mod ops;
 pub mod string;
 pub mod table_keys;
 
+pub use array::{
+    ArrayError, array_contains, array_from_values, array_get, array_len, array_set,
+    array_write_index,
+};
 pub use nan::{
     ELARA_INT48_MAX, ELARA_INT48_MIN, ELARA_PAYLOAD_MASK, ELARA_QNAN, ELARA_SIGN_BIT,
     ELARA_TAG_BOOL, ELARA_TAG_INT, ELARA_TAG_LIGHTUD, ELARA_TAG_MASK, ELARA_TAG_NIL, ELARA_TAG_OBJ,

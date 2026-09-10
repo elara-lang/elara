@@ -1,5 +1,5 @@
 use crate::status::ElaraStatus;
-use crate::value::{GcHeader, ObjArray, ObjTuple, ObjType, Value};
+use crate::value::{GcHeader, ObjArray, ObjTuple, ObjType, Value, array_from_values};
 
 use super::callable::CallError;
 use super::destructure::MatchAllocator;
@@ -69,18 +69,16 @@ pub fn construct_array(
     allocator: &mut MatchAllocator<'_>,
 ) -> Result<Value, CallError> {
     let values = expand_spread_values(items)?;
-    let Some(array) = ObjArray::from_values(
+    array_from_values(
+        &values,
         allocator.alloc,
         allocator.all_objects,
         allocator.gc_color,
-        &values,
-    ) else {
-        return Err(CallError {
-            status: ElaraStatus::ErrOom,
-            message: "Out of memory".to_string(),
-        });
-    };
-    Ok(Value::from_obj(array.cast::<GcHeader>(), ObjType::Array))
+    )
+    .map_err(|error| CallError {
+        status: error.status,
+        message: error.message,
+    })
 }
 
 pub fn construct_tuple(
