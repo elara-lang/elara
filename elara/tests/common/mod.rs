@@ -1,7 +1,10 @@
 #![allow(dead_code)]
 
-use elara::ast::{Expr, Module, StmtKind};
+use elara::ast::{ExportItem, Expr, FnDecl, Module, Pattern, PatternKind, StmtKind, VarDecl};
+use elara::compiler::{CompileError, CompiledModule, PatternBindError, compile_module};
 use elara::parser::parse_module;
+use elara::status::ElaraStatus;
+use elara::value::{ObjArray, Value};
 
 pub fn parse_ok(source: &str) -> Module {
     parse_module(source).unwrap_or_else(|error| panic!("parse failed: {}", error.message))
@@ -21,4 +24,101 @@ pub fn parse_for_iterable_expression(source: &str) -> Expr {
         StmtKind::For(for_stmt) => (*for_stmt.iterable).clone(),
         _ => panic!("expected for"),
     }
+}
+
+pub fn compile_source(source: &str) -> Result<CompiledModule, CompileError> {
+    compile_module(&parse_ok(source))
+}
+
+pub fn pattern_contains(pattern: &Pattern, name: &str) -> bool {
+    match &pattern.kind {
+        PatternKind::Ident { name: bound, .. } => bound == name,
+        PatternKind::Tuple(elements) | PatternKind::Or(elements) => elements
+            .iter()
+            .any(|element| pattern_contains(element, name)),
+        PatternKind::Array { elements, rest } => {
+            elements
+                .iter()
+                .any(|element| pattern_contains(element, name))
+                || matches!(rest, Some(Some(bound)) if bound == name)
+        }
+        PatternKind::Struct { fields, .. } => fields
+            .iter()
+            .any(|field| pattern_contains(&field.pattern, name)),
+        PatternKind::Enum { payload, .. } => match payload {
+            elara::ast::EnumPatternPayload::Unit => false,
+            elara::ast::EnumPatternPayload::Tuple(elements) => elements
+                .iter()
+                .any(|element| pattern_contains(element, name)),
+            elara::ast::EnumPatternPayload::Struct { fields, .. } => fields
+                .iter()
+                .any(|field| pattern_contains(&field.pattern, name)),
+        },
+        PatternKind::Wildcard | PatternKind::Literal(_) => false,
+    }
+}
+
+pub fn find_var<'a>(module: &'a Module, name: &str) -> &'a VarDecl {
+    for statement in &module.statements {
+        if let StmtKind::Var(var) = &statement.kind
+            && pattern_contains(&var.pattern, name)
+        {
+            return var;
+        }
+    }
+    panic!("missing binding {name}");
+}
+
+pub fn find_var_with_pattern(module: &Module, predicate: impl Fn(&Pattern) -> bool) -> &VarDecl {
+    for statement in &module.statements {
+        if let StmtKind::Var(var) = &statement.kind
+            && predicate(&var.pattern)
+        {
+            return var;
+        }
+    }
+    panic!("missing pattern binding");
+}
+
+pub fn find_fn<'a>(module: &'a Module, name: &str) -> &'a FnDecl {
+    for statement in &module.statements {
+        match &statement.kind {
+            StmtKind::Fn(decl) if decl.name == name => return decl,
+            StmtKind::Export(export) => {
+                if let ExportItem::Fn(decl) = &export.item
+                    && decl.name == name
+                {
+                    return decl;
+                }
+            }
+            _ => {}
+        }
+    }
+    panic!("missing function {name}");
+}
+
+pub fn assert_pattern_failure(result: Result<Vec<(String, Value)>, PatternBindError>) {
+    let error = result.expect_err("expected pattern failure");
+    assert_eq!(error.status, ElaraStatus::ErrRuntime);
+    assert_eq!(error.message, "Pattern match failed");
+}
+
+pub fn assert_compile_error(source: &str, status: ElaraStatus, message: &str) {
+    let error = compile_source(source).expect_err("expected compile error");
+    assert_eq!(error.status, status, "source={source}");
+    assert_eq!(error.message, message, "source={source}");
+}
+
+pub fn assert_syntax_error(source: &str, message: &str) {
+    assert_compile_error(source, ElaraStatus::ErrSyntax, message);
+}
+
+pub fn array_values(value: Value) -> Vec<Value> {
+    // SAFETY: The test only calls this on values known to be arrays.
+    let array = unsafe { &*value.as_obj().cast::<ObjArray>() };
+    if array.data.is_null() || array.len == 0 {
+        return Vec::new();
+    }
+    // SAFETY: `data` owns `len` initialized Value slots.
+    unsafe { core::slice::from_raw_parts(array.data, array.len as usize).to_vec() }
 }

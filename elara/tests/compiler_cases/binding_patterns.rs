@@ -1,51 +1,11 @@
-mod common;
+use crate::common::*;
 
-use common::parse_ok;
-use elara::ast::{DeferBody, DeferStmt, ForStmt, Module, Pattern, PatternKind, StmtKind, VarDecl};
+use elara::ast::{DeferBody, DeferStmt, ForStmt, Module, StmtKind};
 use elara::compiler::{PatternBindError, bind_declaration, bind_patterns};
 use elara::gc::GcAllocator;
 use elara::status::ElaraStatus;
 use elara::types::resolve_module;
 use elara::value::{GcHeader, ObjTuple, ObjType, Value};
-
-fn pattern_contains(pattern: &Pattern, name: &str) -> bool {
-    match &pattern.kind {
-        PatternKind::Ident { name: bound, .. } => bound == name,
-        PatternKind::Tuple(elements) | PatternKind::Or(elements) => elements
-            .iter()
-            .any(|element| pattern_contains(element, name)),
-        PatternKind::Array { elements, rest } => {
-            elements
-                .iter()
-                .any(|element| pattern_contains(element, name))
-                || matches!(rest, Some(Some(bound)) if bound == name)
-        }
-        PatternKind::Struct { fields, .. } => fields
-            .iter()
-            .any(|field| pattern_contains(&field.pattern, name)),
-        PatternKind::Enum { payload, .. } => match payload {
-            elara::ast::EnumPatternPayload::Unit => false,
-            elara::ast::EnumPatternPayload::Tuple(elements) => elements
-                .iter()
-                .any(|element| pattern_contains(element, name)),
-            elara::ast::EnumPatternPayload::Struct { fields, .. } => fields
-                .iter()
-                .any(|field| pattern_contains(&field.pattern, name)),
-        },
-        PatternKind::Wildcard | PatternKind::Literal(_) => false,
-    }
-}
-
-fn find_var<'a>(module: &'a Module, name: &str) -> &'a VarDecl {
-    for statement in &module.statements {
-        if let StmtKind::Var(var) = &statement.kind
-            && pattern_contains(&var.pattern, name)
-        {
-            return var;
-        }
-    }
-    panic!("missing binding {name}");
-}
 
 fn find_for<'a>(module: &'a Module, name: &str) -> &'a ForStmt {
     for statement in &module.statements {
@@ -74,20 +34,13 @@ fn find_defer<'a>(module: &'a Module, name: &str) -> &'a DeferStmt {
     panic!("missing defer {name}");
 }
 
-fn assert_pattern_failure(result: Result<Vec<(String, Value)>, PatternBindError>) {
-    let error = result.expect_err("expected pattern failure");
-    assert_eq!(error.status, ElaraStatus::ErrRuntime);
-    assert_eq!(error.message, "Pattern match failed");
-}
-
 fn assert_type_mismatch(result: Result<Vec<(String, Value)>, PatternBindError>, message: &str) {
     let error = result.expect_err("expected type mismatch");
     assert_eq!(error.status, ElaraStatus::ErrRuntime);
     assert_eq!(error.message, message);
 }
 
-#[test]
-fn let_var_for_patterns_report_pattern_match_failed_and_annotated_let_reports_type_mismatch() {
+pub fn let_var_for_patterns_report_pattern_match_failed_and_annotated_let_reports_type_mismatch() {
     let module = parse_ok(
         "let annotated: int = 1\n\
 var mutable_annotated: int = 2\n\

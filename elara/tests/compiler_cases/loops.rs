@@ -1,21 +1,11 @@
-mod common;
+use crate::common::*;
 
-use common::parse_ok;
 use elara::compiler::{
-    CompiledBlockValue, CompiledExprKind, CompiledLoopKind, ConstValue, LoopControlKind,
-    Truthiness, compile_module,
+    CompiledBlockValue, CompiledExprKind, CompiledLoopKind, ConstValue, LoopControlKind, Truthiness,
 };
 use elara::status::ElaraStatus;
 
-fn compile_source(
-    source: &str,
-) -> Result<elara::compiler::CompiledModule, elara::compiler::CompileError> {
-    let module = parse_ok(source);
-    compile_module(&module)
-}
-
-#[test]
-fn break_continue_return_and_defer_interact_in_lifo_order() {
+pub fn break_continue_return_and_defer_interact_in_lifo_order() {
     let source = "\
 var outer = 0\n\
 while true {\n\

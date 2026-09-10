@@ -1,88 +1,18 @@
-mod common;
-mod compiler_pattern_cases;
+use crate::common::*;
 
 use core::mem::size_of;
 use core::ptr::{NonNull, null_mut};
 
-use common::parse_ok;
-use elara::ast::{Module, Pattern, PatternKind, StmtKind, VarDecl};
+use elara::ast::PatternKind;
 use elara::compiler::{
     MatchAllocator, bind_destructuring, bind_destructuring_with_allocator, compile_module,
 };
 use elara::gc::GcAllocator;
-use elara::status::ElaraStatus;
 use elara::value::{
     GcHeader, InternPool, ObjArray, ObjEnum, ObjString, ObjStruct, ObjTuple, ObjType, Value,
 };
 
-fn pattern_contains(pattern: &Pattern, name: &str) -> bool {
-    match &pattern.kind {
-        PatternKind::Ident { name: bound, .. } => bound == name,
-        PatternKind::Tuple(elements) | PatternKind::Or(elements) => elements
-            .iter()
-            .any(|element| pattern_contains(element, name)),
-        PatternKind::Array { elements, rest } => {
-            elements
-                .iter()
-                .any(|element| pattern_contains(element, name))
-                || matches!(rest, Some(Some(bound)) if bound == name)
-        }
-        PatternKind::Struct { fields, .. } => fields
-            .iter()
-            .any(|field| pattern_contains(&field.pattern, name)),
-        PatternKind::Enum { payload, .. } => match payload {
-            elara::ast::EnumPatternPayload::Unit => false,
-            elara::ast::EnumPatternPayload::Tuple(elements) => elements
-                .iter()
-                .any(|element| pattern_contains(element, name)),
-            elara::ast::EnumPatternPayload::Struct { fields, .. } => fields
-                .iter()
-                .any(|field| pattern_contains(&field.pattern, name)),
-        },
-        PatternKind::Wildcard | PatternKind::Literal(_) => false,
-    }
-}
-
-fn find_var<'a>(module: &'a Module, name: &str) -> &'a VarDecl {
-    for statement in &module.statements {
-        if let StmtKind::Var(var) = &statement.kind
-            && pattern_contains(&var.pattern, name)
-        {
-            return var;
-        }
-    }
-    panic!("missing binding {name}");
-}
-
-fn find_var_with_pattern(module: &Module, predicate: impl Fn(&Pattern) -> bool) -> &VarDecl {
-    for statement in &module.statements {
-        if let StmtKind::Var(var) = &statement.kind
-            && predicate(&var.pattern)
-        {
-            return var;
-        }
-    }
-    panic!("missing pattern binding");
-}
-
-fn assert_pattern_failure(result: Result<Vec<(String, Value)>, elara::compiler::PatternBindError>) {
-    let error = result.expect_err("expected pattern failure");
-    assert_eq!(error.status, ElaraStatus::ErrRuntime);
-    assert_eq!(error.message, "Pattern match failed");
-}
-
-fn array_values(value: Value) -> Vec<Value> {
-    // SAFETY: The test only calls this on values known to be arrays.
-    let array = unsafe { &*value.as_obj().cast::<ObjArray>() };
-    if array.data.is_null() || array.len == 0 {
-        return Vec::new();
-    }
-    // SAFETY: `data` owns `len` initialized Value slots.
-    unsafe { core::slice::from_raw_parts(array.data, array.len as usize).to_vec() }
-}
-
-#[test]
-fn tuple_array_struct_and_enum_patterns_bind_fields_payloads_and_rest_slices() {
+pub fn tuple_array_struct_and_enum_patterns_bind_fields_payloads_and_rest_slices() {
     let module = parse_ok(
         "type Point = struct { x: int, y: int }\n\
 type Shape = enum { Circle(radius: float), Rect(width: float, height: float), None }\n\
@@ -280,13 +210,13 @@ let Shape.None = shape_none\n",
     assert_eq!(array.len, 1);
 
     let mut pool = InternPool::new(1);
-    compiler_pattern_cases::check_struct_and_enum_patterns(
+    super::patterns_support::check_struct_and_enum_patterns(
         &module,
         &mut alloc,
         &mut all_objects,
         &mut pool,
     );
-    compiler_pattern_cases::check_diagnostics();
+    super::patterns_support::check_diagnostics();
 
     // SAFETY: Every object on `all_objects` was allocated through `alloc` by
     // tuple, array, struct, enum, or string constructors.

@@ -1,11 +1,10 @@
-mod common;
+use crate::common::*;
 
 use core::cell::RefCell;
 use core::ptr::{NonNull, null_mut};
 use std::rc::Rc;
 
-use common::parse_ok;
-use elara::compiler::{CallError, ResolvedMethod, compile_module, dispatch_call, resolve_method};
+use elara::compiler::{CallError, ResolvedMethod, dispatch_call, resolve_method};
 use elara::gc::GcAllocator;
 use elara::status::ElaraStatus;
 use elara::value::{
@@ -13,15 +12,7 @@ use elara::value::{
     ObjTable, ObjType, Value,
 };
 
-fn compile_source(
-    source: &str,
-) -> Result<elara::compiler::CompiledModule, elara::compiler::CompileError> {
-    let module = parse_ok(source);
-    compile_module(&module)
-}
-
-#[test]
-fn methods_bind_self_resolve_on_struct_enum_and_table_and_report_missing_methods() {
+pub fn methods_bind_self_resolve_on_struct_enum_and_table_and_report_missing_methods() {
     let compiled = compile_source(
         "fn Vec:norm() -> int { return self.x }\n\
 type Vec = struct { x: int }\n\

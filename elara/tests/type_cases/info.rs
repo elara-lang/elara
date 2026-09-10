@@ -8,8 +8,7 @@ use elara::value::{
     ObjTuple, ObjType, Value,
 };
 
-#[test]
-fn optional_and_tuple_types_accept_nil_and_matching_arities_only() {
+pub fn optional_and_tuple_types_accept_nil_and_matching_arities_only() {
     let mut alloc = GcAllocator::new();
     let mut all_objects: *mut GcHeader = core::ptr::null_mut();
     let mut pool = InternPool::new(1);

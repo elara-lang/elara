@@ -1,22 +1,14 @@
-mod common;
+use crate::common::*;
 
 use core::ptr::{NonNull, null_mut};
 
-use common::parse_ok;
 use elara::ast::AssignOp;
 use elara::compiler::{
     AssignmentStep, CompiledExprKind, CompiledPlaceKind, PlaceError, check_array_write_index,
-    check_table_write_target, compile_module,
+    check_table_write_target,
 };
 use elara::status::ElaraStatus;
 use elara::value::{GcHeader, ObjArray, ObjTable, ObjType, TABLE_FLAG_FROZEN, Value};
-
-fn compile_source(
-    source: &str,
-) -> Result<elara::compiler::CompiledModule, elara::compiler::CompileError> {
-    let module = parse_ok(source);
-    compile_module(&module)
-}
 
 fn assert_runtime_place_error(result: Result<(), PlaceError>, message: &str) {
     let error = result.expect_err("expected place error");
@@ -24,8 +16,7 @@ fn assert_runtime_place_error(result: Result<(), PlaceError>, message: &str) {
     assert_eq!(error.message, message);
 }
 
-#[test]
-fn compound_assignment_evaluates_place_expressions_exactly_once() {
+pub fn compound_assignment_evaluates_place_expressions_exactly_once() {
     let source = "\
 var array = [10, 20]\n\
 var table = { value: 1 }\n\
@@ -177,8 +168,7 @@ count += 1\n";
     ));
 }
 
-#[test]
-fn scopes_shadowing_and_place_checks_are_enforced() {
+pub fn scopes_shadowing_and_place_checks_are_enforced() {
     let source = "\
 let x = 1\n\
 {\n\

@@ -1,9 +1,8 @@
-mod common;
+use crate::common::*;
 
 use core::mem::size_of;
 use core::ptr::{NonNull, null_mut};
 
-use common::parse_ok;
 use elara::compiler::{
     MatchAllocator, collect_variadic_rest, compile_module, construct_array, construct_tuple,
     expand_spread_values,
@@ -13,18 +12,7 @@ use elara::parser::parse_module;
 use elara::status::ElaraStatus;
 use elara::value::{GcHeader, ObjArray, ObjTuple, ObjType, Value};
 
-fn array_values(value: Value) -> Vec<Value> {
-    // SAFETY: The test only calls this on values known to be arrays.
-    let array = unsafe { &*value.as_obj().cast::<ObjArray>() };
-    if array.data.is_null() || array.len == 0 {
-        return Vec::new();
-    }
-    // SAFETY: `data` owns `len` initialized Value slots.
-    unsafe { core::slice::from_raw_parts(array.data, array.len as usize).to_vec() }
-}
-
-#[test]
-fn variadic_rest_collects_extra_args_and_spread_expands_arrays_in_calls_and_literals() {
+pub fn variadic_rest_collects_extra_args_and_spread_expands_arrays_in_calls_and_literals() {
     let compiled = compile_module(&parse_ok(
         "fn sum(base: int, ...rest: array) -> int { return base }\n\
 fn untyped_rest(base: int, ...rest) -> int { return base }\n\
