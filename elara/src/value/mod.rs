@@ -1,6 +1,7 @@
 pub mod array;
 pub mod nan;
 pub mod objects;
+pub mod operators;
 pub mod ops;
 pub mod string;
 pub mod table;
@@ -18,6 +19,10 @@ pub use nan::{
 pub use objects::{
     FieldDesc, MapEntry, ObjArray, ObjEnum, ObjEnumType, ObjStruct, ObjStructType, ObjTable,
     ObjTuple, TABLE_FLAG_FROZEN, TABLE_FLAG_WEAK_K, TABLE_FLAG_WEAK_V, TypeInfo, VariantDesc,
+};
+pub use operators::{
+    OperatorContext, OperatorError, OperatorInvoker, binary_operator, ternary_operator,
+    unary_operator,
 };
 pub use ops::{float_to_exact_i64, hash_u64, int_eq_float};
 pub use string::{

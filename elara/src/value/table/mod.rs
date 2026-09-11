@@ -68,6 +68,13 @@ fn validate_key(key: Value) -> Result<(), TableError> {
     Ok(())
 }
 
+pub(crate) fn metamethod(value: Value, name: &str) -> Option<Value> {
+    if !value.is_obj_type(ObjType::Table) {
+        return None;
+    }
+    meta::metamethod(value.as_obj().cast::<ObjTable>(), name)
+}
+
 pub fn table_from_entries(
     entries: &[(Value, Value)],
     alloc: &mut GcAllocator,
