@@ -1,4 +1,5 @@
 pub mod array;
+pub mod metamethods;
 pub mod nan;
 pub mod objects;
 pub mod operators;
@@ -10,6 +11,10 @@ pub mod table_keys;
 pub use array::{
     ArrayError, array_contains, array_from_values, array_get, array_len, array_set,
     array_write_index,
+};
+pub use metamethods::{
+    MetamethodError, MetamethodInvoker, binary_metamethod, close_value, lookup_metamethod,
+    tostring_metamethod,
 };
 pub use nan::{
     ELARA_INT48_MAX, ELARA_INT48_MIN, ELARA_PAYLOAD_MASK, ELARA_QNAN, ELARA_SIGN_BIT,

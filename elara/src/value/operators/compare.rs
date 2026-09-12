@@ -1,6 +1,6 @@
 use crate::ast::BinaryOp;
 
-use crate::value::{ObjString, ObjType, Value, array_contains, table, table_contains};
+use crate::value::{ObjString, ObjType, Value, array_contains, metamethods, table, table_contains};
 
 use super::{
     OperatorError, OperatorInvoker, compare_error, in_error, map_array_error, map_table_error,
@@ -35,11 +35,15 @@ fn equality(
         }
         return Ok(left.val_equal(right));
     }
+    if let Some((metamethod, args)) = metamethods::binary_metamethod(left, right, "__eq") {
+        let result = invoke(metamethod, &args)?;
+        return Ok(result.is_truthy());
+    }
     Ok(left.val_equal(right))
 }
 
-fn order_metamethod(left: Value, right: Value, name: &str) -> Option<Value> {
-    table::metamethod(left, name).or_else(|| table::metamethod(right, name))
+fn order_metamethod(left: Value, right: Value, name: &str) -> Option<(Value, [Value; 2])> {
+    metamethods::binary_metamethod(left, right, name)
 }
 
 fn native_order(left: Value, right: Value, inclusive: bool) -> Option<bool> {
@@ -103,8 +107,8 @@ fn compare_lt(
     error_right: Value,
     invoke: &mut OperatorInvoker<'_>,
 ) -> Result<Value, OperatorError> {
-    if let Some(metamethod) = order_metamethod(left, right, "__lt") {
-        let result = invoke(metamethod, &[left, right])?;
+    if let Some((metamethod, args)) = order_metamethod(left, right, "__lt") {
+        let result = invoke(metamethod, &args)?;
         return Ok(Value::from_bool(result.is_truthy()));
     }
     let result = native_lt(left, right).ok_or_else(|| compare_error(error_left, error_right))?;
@@ -118,12 +122,12 @@ fn compare_le(
     error_right: Value,
     invoke: &mut OperatorInvoker<'_>,
 ) -> Result<Value, OperatorError> {
-    if let Some(metamethod) = order_metamethod(left, right, "__le") {
-        let result = invoke(metamethod, &[left, right])?;
+    if let Some((metamethod, args)) = order_metamethod(left, right, "__le") {
+        let result = invoke(metamethod, &args)?;
         return Ok(Value::from_bool(result.is_truthy()));
     }
-    if let Some(metamethod) = order_metamethod(right, left, "__lt") {
-        let result = invoke(metamethod, &[right, left])?;
+    if let Some((metamethod, args)) = order_metamethod(right, left, "__lt") {
+        let result = invoke(metamethod, &args)?;
         return Ok(Value::from_bool(!result.is_truthy()));
     }
     let result = native_le(left, right).ok_or_else(|| compare_error(error_left, error_right))?;
