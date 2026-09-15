@@ -183,8 +183,8 @@ pub struct CompiledLoopControl {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum CompiledDeferKind {
-    Block,
-    Binding { name: String },
+    Block { function: String, register: u8 },
+    Close { name: String, register: Option<u8> },
 }
 
 #[derive(Debug, Clone, PartialEq)]

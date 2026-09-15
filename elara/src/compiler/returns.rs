@@ -1,4 +1,4 @@
-use crate::ast::{BindingKind, DeferBody, DeferStmt, Expr, ExprKind, Span};
+use crate::ast::{BindingKind, DeferBody, DeferStmt, Expr, ExprKind, FnBody, FnParams, Span};
 
 use super::stmt::collect_pattern_names;
 use super::{CompileError, CompiledDefer, CompiledDeferKind, CompiledReturn, Compiler};
@@ -39,8 +39,23 @@ impl Compiler {
     pub(super) fn analyze_defer(&mut self, defer: &DeferStmt) -> Result<(), CompileError> {
         match &defer.body {
             DeferBody::Block(block) => {
-                self.register_defer(CompiledDeferKind::Block, defer.span);
-                self.analyze_block(block)
+                let id = self.next_defer_id;
+                self.next_defer_id += 1;
+                let function = format!("<defer:{id}>");
+                let register = self.allocate_register(defer.span)?;
+                let params = FnParams {
+                    params: Vec::new(),
+                    variadic: None,
+                    span: defer.span,
+                };
+                let body = FnBody::Block(block.clone());
+                self.compile_function(&function, &params, &body, None)?;
+                self.register_defer_with_id(
+                    id,
+                    CompiledDeferKind::Block { function, register },
+                    defer.span,
+                );
+                Ok(())
             }
             DeferBody::Var(var) => {
                 if var.kind == BindingKind::Const {
@@ -53,7 +68,8 @@ impl Compiler {
                 let mut names = Vec::new();
                 collect_pattern_names(&var.pattern, &mut names);
                 for (name, _) in names {
-                    self.register_defer(CompiledDeferKind::Binding { name }, defer.span);
+                    let register = self.lookup_symbol(&name).and_then(|symbol| symbol.register);
+                    self.register_defer(CompiledDeferKind::Close { name, register }, defer.span);
                 }
                 Ok(())
             }
@@ -63,6 +79,11 @@ impl Compiler {
     fn register_defer(&mut self, kind: CompiledDeferKind, span: Span) -> u32 {
         let id = self.next_defer_id;
         self.next_defer_id += 1;
+        self.register_defer_with_id(id, kind, span);
+        id
+    }
+
+    fn register_defer_with_id(&mut self, id: u32, kind: CompiledDeferKind, span: Span) -> u32 {
         self.record_defer(CompiledDefer { id, kind, span });
         if let Some(scope) = self.scopes.last_mut() {
             scope.defers.push(id);
