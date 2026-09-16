@@ -31,6 +31,10 @@ impl Compiler {
                 None => Ok(CompiledBlockValue::Nil),
             }
         })();
+        if result.is_ok() {
+            let loop_id = self.loop_stack.last().copied();
+            self.record_scope_close(block.span, loop_id, loop_id.is_some());
+        }
         self.pop_scope();
         result
     }

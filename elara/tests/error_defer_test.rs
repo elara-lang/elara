@@ -20,3 +20,8 @@ fn defer_runs_on_return_break_continue_and_error_unwinding_with_err_argument() {
 fn errors_in_close_hooks_replace_the_inflight_error_while_remaining_hooks_run() {
     defer_cases::hook_errors::errors_in_close_hooks_replace_the_inflight_error_while_remaining_hooks_run();
 }
+
+#[test]
+fn defer_inside_loop_body_runs_per_iteration_and_disables_tail_calls_for_the_function() {
+    defer_cases::loop_close::defer_inside_loop_body_runs_per_iteration_and_disables_tail_calls_for_the_function();
+}

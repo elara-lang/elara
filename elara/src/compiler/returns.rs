@@ -1,7 +1,9 @@
 use crate::ast::{BindingKind, DeferBody, DeferStmt, Expr, ExprKind, FnBody, FnParams, Span};
 
 use super::stmt::collect_pattern_names;
-use super::{CompileError, CompiledDefer, CompiledDeferKind, CompiledReturn, Compiler};
+use super::{
+    CompileError, CompiledClose, CompiledDefer, CompiledDeferKind, CompiledReturn, Compiler,
+};
 
 impl Compiler {
     pub(super) fn analyze_return(
@@ -26,10 +28,12 @@ impl Compiler {
             )
         });
         let defer_order = self.collect_defers_for_exit(boundary);
+        let close_register = self.first_register_for_defers(&defer_order);
         self.record_return(CompiledReturn {
             value: value_info,
             span,
             defer_order,
+            close_register,
             direct_call,
             tail_call: false,
         });
@@ -102,5 +106,51 @@ impl Compiler {
             }
         }
         order
+    }
+
+    pub(super) fn first_register_for_defers(&self, ids: &[u32]) -> Option<u8> {
+        let defers = if let Some(index) = self.current_function {
+            &self.functions[index].defers
+        } else {
+            &self.module_defers
+        };
+        ids.iter()
+            .filter_map(|id| {
+                defers
+                    .iter()
+                    .find(|defer| defer.id == *id)
+                    .and_then(|defer| defer_register(&defer.kind))
+            })
+            .min()
+    }
+
+    pub(super) fn record_scope_close(
+        &mut self,
+        span: Span,
+        loop_id: Option<u32>,
+        per_iteration: bool,
+    ) {
+        let Some(scope) = self.scopes.last() else {
+            return;
+        };
+        let defer_order: Vec<u32> = scope.defers.iter().rev().copied().collect();
+        if defer_order.is_empty() {
+            return;
+        }
+        let first_register = self.first_register_for_defers(&defer_order);
+        self.record_close(CompiledClose {
+            first_register,
+            defer_order,
+            span,
+            loop_id,
+            per_iteration,
+        });
+    }
+}
+
+fn defer_register(kind: &CompiledDeferKind) -> Option<u8> {
+    match kind {
+        CompiledDeferKind::Block { register, .. } => Some(*register),
+        CompiledDeferKind::Close { register, .. } => *register,
     }
 }
