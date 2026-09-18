@@ -1,8 +1,8 @@
-use crate::ast::{Expr, ExprKind, InterpPart, MapKey};
+use crate::ast::{Arg, Expr, ExprKind, InterpPart, MapKey, Span};
 
 use super::{
     CallStep, CompileError, CompiledArgument, CompiledCall, CompiledExpr, CompiledExprKind,
-    Compiler, SymbolKind,
+    CompiledPcall, Compiler, PcallKind, SymbolKind,
 };
 
 impl Compiler {
@@ -19,7 +19,10 @@ impl Compiler {
                 Ok(())
             }
             ExprKind::Ident(name) => {
-                let _ = self.resolve_identifier(name, expr.span)?;
+                let symbol = self.resolve_identifier(name, expr.span)?;
+                if name == "pcall" && symbol.kind == SymbolKind::Prelude {
+                    return Err(pcall_value_error(expr.span));
+                }
                 self.record_capture(name);
                 Ok(())
             }
@@ -49,6 +52,15 @@ impl Compiler {
                 Ok(())
             }
             ExprKind::Call { callee, args } => {
+                let intrinsic_pcall = if let ExprKind::Ident(name) = &callee.kind {
+                    name == "pcall"
+                        && self.resolve_identifier(name, callee.span)?.kind == SymbolKind::Prelude
+                } else {
+                    false
+                };
+                if intrinsic_pcall {
+                    return self.analyze_pcall_call(args, expr.span);
+                }
                 self.analyze_expr(callee)?;
                 let callee_info = self.compile_expr_info(callee)?;
                 let mut arguments = Vec::with_capacity(args.len());
@@ -148,6 +160,9 @@ impl Compiler {
             }
             ExprKind::Ident(name) => {
                 let symbol = self.resolve_identifier(name, expr.span)?;
+                if name == "pcall" && symbol.kind == SymbolKind::Prelude {
+                    return Err(pcall_value_error(expr.span));
+                }
                 match symbol.kind {
                     SymbolKind::Const => match symbol.const_value {
                         Some(value) => CompiledExprKind::Const(value),
@@ -173,4 +188,58 @@ impl Compiler {
             kind,
         })
     }
+
+    fn analyze_pcall_call(&mut self, args: &[Arg], span: Span) -> Result<(), CompileError> {
+        if args.is_empty() {
+            self.record_pcall(CompiledPcall {
+                callee: None,
+                arguments: Vec::new(),
+                steps: Vec::new(),
+                kind: PcallKind::Pcall,
+                span,
+            });
+            return Ok(());
+        }
+
+        let first = &args[0];
+        self.analyze_expr(&first.expr)?;
+        let callee = self.compile_expr_info(&first.expr)?;
+        let mut arguments = Vec::with_capacity(args.len().saturating_sub(1));
+        let mut steps = Vec::with_capacity(args.len());
+        steps.push(CallStep::EvaluateCallee);
+        let mut has_spread = first.spread;
+        for (index, arg) in args.iter().skip(1).enumerate() {
+            self.analyze_expr(&arg.expr)?;
+            let info = self.compile_expr_info(&arg.expr)?;
+            arguments.push(CompiledArgument {
+                expr: info,
+                spread: arg.spread,
+            });
+            steps.push(CallStep::EvaluateArgument {
+                index,
+                spread: arg.spread,
+            });
+            has_spread |= arg.spread;
+        }
+        let kind = if has_spread || arguments.len() > 254 {
+            PcallKind::PcallArr
+        } else {
+            PcallKind::Pcall
+        };
+        self.record_pcall(CompiledPcall {
+            callee: Some(callee),
+            arguments,
+            steps,
+            kind,
+            span,
+        });
+        Ok(())
+    }
+}
+
+fn pcall_value_error(span: Span) -> CompileError {
+    CompileError::syntax(
+        "pcall is a compiler intrinsic and cannot be used as a value",
+        span,
+    )
 }

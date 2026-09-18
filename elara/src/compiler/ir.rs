@@ -276,6 +276,21 @@ pub struct CompiledCall {
     pub steps: Vec<CallStep>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PcallKind {
+    Pcall,
+    PcallArr,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CompiledPcall {
+    pub callee: Option<CompiledExpr>,
+    pub arguments: Vec<CompiledArgument>,
+    pub steps: Vec<CallStep>,
+    pub kind: PcallKind,
+    pub span: Span,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct CompiledCapture {
     pub name: String,
@@ -299,6 +314,7 @@ pub struct CompiledFunction {
     pub returns: Vec<CompiledReturn>,
     pub closes: Vec<CompiledClose>,
     pub calls: Vec<CompiledCall>,
+    pub pcalls: Vec<CompiledPcall>,
     pub register_count: u8,
 }
 
@@ -326,6 +342,7 @@ pub struct CompiledModule {
     pub returns: Vec<CompiledReturn>,
     pub closes: Vec<CompiledClose>,
     pub calls: Vec<CompiledCall>,
+    pub pcalls: Vec<CompiledPcall>,
     pub register_count: u8,
 }
 

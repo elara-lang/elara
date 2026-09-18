@@ -30,26 +30,35 @@ impl TraceEntry {
     };
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RaisedError {
     pub status: ElaraStatus,
-    pub message: &'static str,
+    pub message: String,
     pub payload: Value,
 }
 
 impl RaisedError {
     #[must_use]
-    pub const fn runtime(message: &'static str, payload: Value) -> Self {
+    pub fn runtime(message: impl Into<String>, payload: Value) -> Self {
         Self {
             status: ElaraStatus::ErrRuntime,
-            message,
+            message: message.into(),
             payload,
         }
     }
 
     #[must_use]
-    pub const fn payload(payload: Value) -> Self {
+    pub fn payload(payload: Value) -> Self {
         Self::runtime("", payload)
+    }
+
+    #[must_use]
+    pub fn at(status: ElaraStatus, message: impl Into<String>, payload: Value) -> Self {
+        Self {
+            status,
+            message: message.into(),
+            payload,
+        }
     }
 }
 
