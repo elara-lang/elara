@@ -6,6 +6,23 @@ use crate::value::{GcHeader, InternPool, ObjString, ObjType, Value};
 
 pub const ELARA_MAX_TRACE_FRAMES: usize = 64;
 
+#[must_use]
+pub const fn is_catchable_status(status: ElaraStatus) -> bool {
+    matches!(
+        status,
+        ElaraStatus::ErrRuntime
+            | ElaraStatus::ErrModule
+            | ElaraStatus::ErrSyntax
+            | ElaraStatus::ErrVerify
+            | ElaraStatus::ErrType
+    )
+}
+
+#[must_use]
+pub const fn skips_defer_hooks(status: ElaraStatus) -> bool {
+    matches!(status, ElaraStatus::ErrGas | ElaraStatus::ErrOom)
+}
+
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct TraceEntry {

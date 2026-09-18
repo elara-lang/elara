@@ -2,7 +2,7 @@ use crate::gc::GcAllocator;
 use crate::status::ElaraStatus;
 use crate::types::value_type_name;
 use crate::value::{GcHeader, InternPool, ObjTuple, ObjType, Value};
-use crate::vm::RaisedError;
+use crate::vm::{RaisedError, is_catchable_status};
 
 pub struct PcallContext<'a> {
     pub alloc: &'a mut GcAllocator,
@@ -109,7 +109,7 @@ pub fn protected_call(
     let outcome = match invoke_target(callee, args, context, invoke)? {
         Ok(value) => (Value::TRUE, value),
         Err(error) => {
-            if matches!(error.status, ElaraStatus::ErrGas | ElaraStatus::ErrOom) {
+            if !is_catchable_status(error.status) {
                 return Err(error);
             }
             (Value::FALSE, error.payload)
