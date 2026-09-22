@@ -137,6 +137,9 @@ impl Compiler {
                 Ok(())
             }
             ExprKind::Yield(value) => {
+                if self.current_function.is_none() {
+                    return Err(CompileError::syntax("yield outside function", expr.span));
+                }
                 if let Some(value) = value {
                     self.analyze_expr(value)?;
                 }
@@ -181,6 +184,7 @@ impl Compiler {
             ExprKind::Array(_) => CompiledExprKind::Array,
             ExprKind::Map(_) => CompiledExprKind::Map,
             ExprKind::Tuple(_) => CompiledExprKind::Tuple,
+            ExprKind::Yield(_) => CompiledExprKind::Yield,
             _ => CompiledExprKind::Other,
         };
         Ok(CompiledExpr {

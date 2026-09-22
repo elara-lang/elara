@@ -31,6 +31,14 @@ impl<'a> FiberContext<'a> {
 
 pub type FiberInvoker<'a> = dyn FnMut(Value, &[Value]) -> Result<Value, RaisedError> + 'a;
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum FiberStep {
+    Return(Value),
+    Yield(Value),
+}
+
+pub type FiberStepInvoker<'a> = dyn FnMut(Value, &[Value]) -> Result<FiberStep, RaisedError> + 'a;
+
 struct FiberRecord {
     fiber: *mut ObjFiber,
     callable: Value,
@@ -218,24 +226,63 @@ impl FiberRuntime {
         token: FiberResume,
         outcome: Result<Value, RaisedError>,
     ) -> Result<Value, FiberError> {
-        // SAFETY: `token.fiber` and `token.caller` point to live ObjFiber
-        // objects linked during `begin_resume`.
-        unsafe {
-            (*token.fiber).status = FiberStatus::Dead;
-            (*token.fiber).caller = core::ptr::null_mut();
-            (*token.caller).status = FiberStatus::Running;
-        }
-        self.current = token.caller;
         match outcome {
-            Ok(value) => self.wrap_tuple(context, Value::TRUE, value),
-            Err(error) if is_catchable_status(error.status) => {
-                self.wrap_tuple(context, Value::FALSE, error.payload)
+            Ok(value) => self.finish_step(context, token, Ok(FiberStep::Return(value))),
+            Err(error) => self.finish_step(context, token, Err(error)),
+        }
+    }
+
+    pub fn finish_step(
+        &mut self,
+        context: &mut FiberContext<'_>,
+        token: FiberResume,
+        outcome: Result<FiberStep, RaisedError>,
+    ) -> Result<Value, FiberError> {
+        match outcome {
+            Ok(FiberStep::Return(value)) => {
+                // SAFETY: `token.fiber` and `token.caller` point to live
+                // ObjFiber objects linked during `begin_resume`.
+                unsafe {
+                    (*token.fiber).status = FiberStatus::Dead;
+                    (*token.fiber).caller = core::ptr::null_mut();
+                    (*token.fiber).resume_has_value = 0;
+                    (*token.caller).status = FiberStatus::Running;
+                }
+                self.current = token.caller;
+                self.wrap_tuple(context, Value::TRUE, value)
             }
-            Err(error) => Err(FiberError {
-                status: error.status,
-                message: error.message,
-                payload: error.payload,
-            }),
+            Ok(FiberStep::Yield(value)) => {
+                // SAFETY: `token.fiber` and `token.caller` point to live
+                // ObjFiber objects linked during `begin_resume`.
+                unsafe {
+                    (*token.fiber).status = FiberStatus::Suspended;
+                    (*token.fiber).caller = core::ptr::null_mut();
+                    (*token.fiber).resume_has_value = 0;
+                    (*token.caller).status = FiberStatus::Running;
+                }
+                self.current = token.caller;
+                self.wrap_tuple(context, Value::TRUE, value)
+            }
+            Err(error) => {
+                // SAFETY: `token.fiber` and `token.caller` point to live
+                // ObjFiber objects linked during `begin_resume`.
+                unsafe {
+                    (*token.fiber).status = FiberStatus::Dead;
+                    (*token.fiber).caller = core::ptr::null_mut();
+                    (*token.fiber).resume_has_value = 0;
+                    (*token.caller).status = FiberStatus::Running;
+                }
+                self.current = token.caller;
+                if is_catchable_status(error.status) {
+                    self.wrap_tuple(context, Value::FALSE, error.payload)
+                } else {
+                    Err(FiberError {
+                        status: error.status,
+                        message: error.message,
+                        payload: error.payload,
+                    })
+                }
+            }
         }
     }
 
@@ -245,6 +292,18 @@ impl FiberRuntime {
         fiber: Value,
         value: Value,
         invoke: &mut FiberInvoker<'_>,
+    ) -> Result<Value, FiberError> {
+        let mut step_invoke =
+            |callee: Value, args: &[Value]| invoke(callee, args).map(FiberStep::Return);
+        self.resume_step(context, fiber, value, &mut step_invoke)
+    }
+
+    pub fn resume_step(
+        &mut self,
+        context: &mut FiberContext<'_>,
+        fiber: Value,
+        value: Value,
+        invoke: &mut FiberStepInvoker<'_>,
     ) -> Result<Value, FiberError> {
         let token = self.begin_resume(fiber, value)?;
         let outcome = if token.first_resume {
@@ -256,7 +315,39 @@ impl FiberRuntime {
         } else {
             invoke(token.callable, &[value])
         };
-        self.finish_resume(context, token, outcome)
+        self.finish_step(context, token, outcome)
+    }
+
+    pub fn yield_root(&mut self, value: Value) -> Result<Value, FiberError> {
+        let current = self.current;
+        // SAFETY: `current` points to a live ObjFiber.
+        let caller = unsafe { (*current).caller };
+        if !caller.is_null() {
+            return Err(FiberError::runtime("yield outside root fiber"));
+        }
+        // SAFETY: `current` points to the root ObjFiber.
+        unsafe {
+            (*current).status = FiberStatus::Suspended;
+            (*current).resume_value = value;
+            (*current).resume_has_value = 1;
+        }
+        Ok(value)
+    }
+
+    pub fn resume_root(&mut self, value: Value) -> Result<Value, FiberError> {
+        let current = self.current;
+        // SAFETY: `current` points to a live ObjFiber.
+        let status = unsafe { (*current).status };
+        if status != FiberStatus::Suspended {
+            return Err(FiberError::runtime("Cannot resume non-suspended fiber"));
+        }
+        // SAFETY: `current` points to the suspended root ObjFiber.
+        unsafe {
+            (*current).status = FiberStatus::Running;
+            (*current).resume_value = value;
+            (*current).resume_has_value = 1;
+        }
+        Ok(value)
     }
 
     fn wrap_tuple(

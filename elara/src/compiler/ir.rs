@@ -70,6 +70,7 @@ pub enum CompiledExprKind {
     Array,
     Map,
     Tuple,
+    Yield,
     Other,
 }
 

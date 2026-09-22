@@ -3,10 +3,12 @@ use core::ptr::{NonNull, null_mut};
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use elara::compiler::{CompiledExprKind, compile_module};
 use elara::gc::GcAllocator;
+use elara::parser::parse_module;
 use elara::status::ElaraStatus;
 use elara::value::{GcHeader, InternPool, ObjString, ObjTuple, ObjType, Value};
-use elara::vm::{CallFrame, FiberContext, FiberRuntime, ObjFiber};
+use elara::vm::{CallFrame, FiberContext, FiberRuntime, FiberStep, ObjFiber};
 
 fn function_value(header: &mut GcHeader) -> Value {
     Value::from_obj(
@@ -75,6 +77,21 @@ fn cleanup_objects(alloc: &mut GcAllocator, all_objects: *mut GcHeader, pool: &m
 }
 
 pub fn fibers_pass_values_in_and_out_through_create_resume_and_yield() {
+    let compiled = compile_module(
+        &parse_module("fn produce(v: int) {\n    return yield v\n}\n")
+            .expect("yield source parses"),
+    )
+    .expect("yield source compiles");
+    let produce = compiled.function("produce").expect("produce function");
+    assert_eq!(
+        produce.returns[0].value.as_ref().expect("yield value").kind,
+        CompiledExprKind::Yield
+    );
+    let error = compile_module(&parse_module("yield 1\n").expect("top-level yield parses"))
+        .expect_err("top-level yield must fail");
+    assert_eq!(error.status, ElaraStatus::ErrSyntax);
+    assert_eq!(error.message, "yield outside function");
+
     let mut alloc = GcAllocator::new();
     let mut all_objects: *mut GcHeader = null_mut();
     let mut pool = InternPool::new(1);
@@ -139,6 +156,63 @@ pub fn fibers_pass_values_in_and_out_through_create_resume_and_yield() {
         .expect("resume zero-param fiber");
     assert_eq!(tuple_values(result), [Value::TRUE, Value::NIL]);
     assert_eq!(calls.borrow().as_slice(), [(callable, Vec::new())]);
+
+    calls.borrow_mut().clear();
+    let mut yielding_header = GcHeader::new(ObjType::Closure, 0);
+    let yielding_callable = function_value(&mut yielding_header);
+    let yielding_fiber = runtime
+        .create(&mut context, yielding_callable, 1, false)
+        .expect("create yielding fiber");
+    let steps = Rc::new(RefCell::new(vec![
+        FiberStep::Yield(Value::from_i48(11)),
+        FiberStep::Return(Value::from_i48(22)),
+    ]));
+    let mut step_invoke = {
+        let calls = Rc::clone(&calls);
+        let steps = Rc::clone(&steps);
+        move |callee: Value, args: &[Value]| -> Result<FiberStep, elara::vm::RaisedError> {
+            calls.borrow_mut().push((callee, args.to_vec()));
+            Ok(steps.borrow_mut().remove(0))
+        }
+    };
+    let result = runtime
+        .resume_step(
+            &mut context,
+            yielding_fiber,
+            Value::from_i48(10),
+            &mut step_invoke,
+        )
+        .expect("fiber yields");
+    assert_eq!(tuple_values(result), [Value::TRUE, Value::from_i48(11)]);
+    assert_eq!(
+        calls.borrow().as_slice(),
+        [(yielding_callable, vec![Value::from_i48(10)])]
+    );
+    assert_eq!(
+        string_bytes(runtime.status(yielding_fiber).expect("suspended yield")),
+        b"suspended"
+    );
+    assert_eq!(
+        string_bytes(runtime.status(root).expect("root running")),
+        b"running"
+    );
+    let result = runtime
+        .resume_step(
+            &mut context,
+            yielding_fiber,
+            Value::from_i48(20),
+            &mut step_invoke,
+        )
+        .expect("fiber resumes and returns");
+    assert_eq!(tuple_values(result), [Value::TRUE, Value::from_i48(22)]);
+    assert_eq!(
+        calls.borrow().last().cloned(),
+        Some((yielding_callable, vec![Value::from_i48(20)]))
+    );
+    assert_eq!(
+        string_bytes(runtime.status(yielding_fiber).expect("dead after return")),
+        b"dead"
+    );
 
     let error = runtime
         .create(&mut context, Value::from_i48(1), 0, false)
@@ -258,6 +332,75 @@ pub fn nested_fiber_chains_switch_statuses_suspended_running_normal_dead() {
         .begin_resume(root, Value::NIL)
         .expect_err("running root cannot resume");
     assert_eq!(error.message, "Cannot resume non-suspended fiber");
+
+    let yielding_child = runtime
+        .create(&mut context, child_fn, 0, false)
+        .expect("yielding child fiber");
+    let token = runtime
+        .begin_resume(yielding_child, Value::from_i48(3))
+        .expect("begin yielding child");
+    assert_eq!(string_bytes(runtime.status(root).expect("root")), b"normal");
+    assert_eq!(
+        string_bytes(runtime.status(yielding_child).expect("child")),
+        b"running"
+    );
+    let result = runtime
+        .finish_step(
+            &mut context,
+            token,
+            Ok(FiberStep::Yield(Value::from_i48(5))),
+        )
+        .expect("child yields");
+    assert_eq!(tuple_values(result), [Value::TRUE, Value::from_i48(5)]);
+    assert_eq!(
+        string_bytes(runtime.status(yielding_child).expect("child suspended")),
+        b"suspended"
+    );
+    assert_eq!(
+        string_bytes(runtime.status(root).expect("root")),
+        b"running"
+    );
+    let token = runtime
+        .begin_resume(yielding_child, Value::from_i48(4))
+        .expect("resume yielding child");
+    assert_eq!(
+        string_bytes(runtime.status(yielding_child).expect("child running")),
+        b"running"
+    );
+    assert_eq!(string_bytes(runtime.status(root).expect("root")), b"normal");
+    let result = runtime
+        .finish_step(
+            &mut context,
+            token,
+            Ok(FiberStep::Return(Value::from_i48(6))),
+        )
+        .expect("child returns");
+    assert_eq!(tuple_values(result), [Value::TRUE, Value::from_i48(6)]);
+    assert_eq!(
+        string_bytes(runtime.status(yielding_child).expect("child dead")),
+        b"dead"
+    );
+    assert_eq!(
+        string_bytes(runtime.status(root).expect("root")),
+        b"running"
+    );
+
+    let yielded = runtime
+        .yield_root(Value::from_i48(7))
+        .expect("root host yield");
+    assert_eq!(yielded, Value::from_i48(7));
+    assert_eq!(
+        string_bytes(runtime.status(root).expect("root suspended")),
+        b"suspended"
+    );
+    let resumed = runtime
+        .resume_root(Value::from_i48(8))
+        .expect("root host resume");
+    assert_eq!(resumed, Value::from_i48(8));
+    assert_eq!(
+        string_bytes(runtime.status(root).expect("root running")),
+        b"running"
+    );
 
     cleanup_objects(&mut alloc, all_objects, &mut pool);
 }
