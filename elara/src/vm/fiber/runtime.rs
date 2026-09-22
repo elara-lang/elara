@@ -1,5 +1,6 @@
 use core::ptr::NonNull;
 
+use crate::compiler::{DeferFailure, DeferInvoker, DeferRuntime};
 use crate::gc::GcAllocator;
 use crate::value::{GcHeader, InternPool, ObjString, ObjTuple, ObjType, Value};
 use crate::vm::{RaisedError, is_catchable_status};
@@ -44,6 +45,7 @@ struct FiberRecord {
     callable: Value,
     fixed_params: u8,
     started: bool,
+    defers: DeferRuntime,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -59,6 +61,7 @@ pub struct FiberRuntime {
     root: *mut ObjFiber,
     current: *mut ObjFiber,
     records: Vec<FiberRecord>,
+    root_defers: DeferRuntime,
     status_suspended: *mut ObjString,
     status_running: *mut ObjString,
     status_normal: *mut ObjString,
@@ -116,6 +119,7 @@ impl FiberRuntime {
             root,
             current: root,
             records: Vec::new(),
+            root_defers: DeferRuntime::new(),
             status_suspended: status_suspended.as_ptr(),
             status_running: status_running.as_ptr(),
             status_normal: status_normal.as_ptr(),
@@ -160,6 +164,7 @@ impl FiberRuntime {
             callable,
             fixed_params,
             started: false,
+            defers: DeferRuntime::new(),
         });
         Ok(string_fiber_value(pointer))
     }
@@ -179,6 +184,41 @@ impl FiberRuntime {
             FiberStatus::Dead => self.status_dead,
         };
         Ok(string_value(string))
+    }
+
+    pub fn push_block_defer(&mut self, closure: Value) {
+        self.current_defers_mut().push_block(closure);
+    }
+
+    pub fn push_close_defer(&mut self, value: Value) {
+        self.current_defers_mut().push_close(value);
+    }
+
+    fn current_defers_mut(&mut self) -> &mut DeferRuntime {
+        let current = self.current;
+        if current == self.root {
+            &mut self.root_defers
+        } else {
+            &mut self
+                .records
+                .iter_mut()
+                .find(|record| record.fiber == current)
+                .expect("current fiber record")
+                .defers
+        }
+    }
+
+    fn defer_runtime_mut(&mut self, fiber: *mut ObjFiber) -> &mut DeferRuntime {
+        if fiber == self.root {
+            &mut self.root_defers
+        } else {
+            &mut self
+                .records
+                .iter_mut()
+                .find(|record| record.fiber == fiber)
+                .expect("fiber record")
+                .defers
+        }
     }
 
     pub fn begin_resume(&mut self, fiber: Value, value: Value) -> Result<FiberResume, FiberError> {
@@ -238,22 +278,55 @@ impl FiberRuntime {
         token: FiberResume,
         outcome: Result<FiberStep, RaisedError>,
     ) -> Result<Value, FiberError> {
+        let mut noop = |_: Value, _: &[Value]| -> Result<Value, DeferFailure> { Ok(Value::NIL) };
+        self.finish_step_with_defers(context, token, outcome, &mut noop)
+    }
+
+    pub fn finish_step_with_defers(
+        &mut self,
+        context: &mut FiberContext<'_>,
+        token: FiberResume,
+        outcome: Result<FiberStep, RaisedError>,
+        defer_invoke: &mut DeferInvoker<'_>,
+    ) -> Result<Value, FiberError> {
         match outcome {
             Ok(FiberStep::Return(value)) => {
+                let drain = self.defer_runtime_mut(token.fiber).exit_fiber(defer_invoke);
                 // SAFETY: `token.fiber` and `token.caller` point to live
                 // ObjFiber objects linked during `begin_resume`.
                 unsafe {
+                    (*token.fiber).close_upvalues();
                     (*token.fiber).status = FiberStatus::Dead;
                     (*token.fiber).caller = core::ptr::null_mut();
                     (*token.fiber).resume_has_value = 0;
                     (*token.caller).status = FiberStatus::Running;
                 }
                 self.current = token.caller;
+                if let Err(failure) = drain {
+                    return Err(FiberError {
+                        status: failure.status,
+                        message: failure.message,
+                        payload: failure.value,
+                    });
+                }
                 self.wrap_tuple(context, Value::TRUE, value)
             }
             Ok(FiberStep::Yield(value)) => {
                 // SAFETY: `token.fiber` and `token.caller` point to live
                 // ObjFiber objects linked during `begin_resume`.
+                if unsafe { (*token.fiber).has_c_boundary() } {
+                    unsafe {
+                        (*token.fiber).close_upvalues();
+                        (*token.fiber).status = FiberStatus::Dead;
+                        (*token.fiber).caller = core::ptr::null_mut();
+                        (*token.fiber).resume_has_value = 0;
+                        (*token.caller).status = FiberStatus::Running;
+                    }
+                    self.current = token.caller;
+                    return Err(FiberError::runtime(
+                        "Cannot yield across C-FFI call boundary",
+                    ));
+                }
                 unsafe {
                     (*token.fiber).status = FiberStatus::Suspended;
                     (*token.fiber).caller = core::ptr::null_mut();
@@ -264,26 +337,68 @@ impl FiberRuntime {
                 self.wrap_tuple(context, Value::TRUE, value)
             }
             Err(error) => {
-                // SAFETY: `token.fiber` and `token.caller` point to live
-                // ObjFiber objects linked during `begin_resume`.
-                unsafe {
-                    (*token.fiber).status = FiberStatus::Dead;
-                    (*token.fiber).caller = core::ptr::null_mut();
-                    (*token.fiber).resume_has_value = 0;
-                    (*token.caller).status = FiberStatus::Running;
-                }
-                self.current = token.caller;
-                if is_catchable_status(error.status) {
-                    self.wrap_tuple(context, Value::FALSE, error.payload)
+                let status = error.status;
+                let message = error.message;
+                let payload = error.payload;
+                let failure = DeferFailure::new(status, message.clone(), payload);
+                if is_catchable_status(status) {
+                    let final_failure = match self
+                        .defer_runtime_mut(token.fiber)
+                        .unwind_to_host(failure, defer_invoke)
+                    {
+                        Err(failure) => failure,
+                        Ok(()) => DeferFailure::new(status, message, payload),
+                    };
+                    // SAFETY: `token.fiber` and `token.caller` point to live
+                    // ObjFiber objects linked during `begin_resume`.
+                    unsafe {
+                        (*token.fiber).close_upvalues();
+                        (*token.fiber).status = FiberStatus::Dead;
+                        (*token.fiber).caller = core::ptr::null_mut();
+                        (*token.fiber).resume_has_value = 0;
+                        (*token.caller).status = FiberStatus::Running;
+                    }
+                    self.current = token.caller;
+                    self.wrap_tuple(context, Value::FALSE, final_failure.value)
                 } else {
+                    self.unwind_all_fibers_to_host(failure, defer_invoke);
                     Err(FiberError {
-                        status: error.status,
-                        message: error.message,
-                        payload: error.payload,
+                        status,
+                        message,
+                        payload,
                     })
                 }
             }
         }
+    }
+
+    fn unwind_all_fibers_to_host(
+        &mut self,
+        failure: DeferFailure,
+        defer_invoke: &mut DeferInvoker<'_>,
+    ) {
+        let root = self.root;
+        let _ = self
+            .root_defers
+            .unwind_to_host(failure.clone(), defer_invoke);
+        // SAFETY: `root` points to a live ObjFiber.
+        unsafe {
+            (*root).close_upvalues();
+            (*root).status = FiberStatus::Dead;
+            (*root).caller = core::ptr::null_mut();
+            (*root).resume_has_value = 0;
+        }
+        for record in &mut self.records {
+            let _ = record.defers.unwind_to_host(failure.clone(), defer_invoke);
+            // SAFETY: Each record points to a live ObjFiber.
+            unsafe {
+                (*record.fiber).close_upvalues();
+                (*record.fiber).status = FiberStatus::Dead;
+                (*record.fiber).caller = core::ptr::null_mut();
+                (*record.fiber).resume_has_value = 0;
+            }
+        }
+        self.current = root;
     }
 
     pub fn resume(
@@ -305,6 +420,18 @@ impl FiberRuntime {
         value: Value,
         invoke: &mut FiberStepInvoker<'_>,
     ) -> Result<Value, FiberError> {
+        let mut noop = |_: Value, _: &[Value]| -> Result<Value, DeferFailure> { Ok(Value::NIL) };
+        self.resume_step_with_defers(context, fiber, value, invoke, &mut noop)
+    }
+
+    pub fn resume_step_with_defers(
+        &mut self,
+        context: &mut FiberContext<'_>,
+        fiber: Value,
+        value: Value,
+        invoke: &mut FiberStepInvoker<'_>,
+        defer_invoke: &mut DeferInvoker<'_>,
+    ) -> Result<Value, FiberError> {
         let token = self.begin_resume(fiber, value)?;
         let outcome = if token.first_resume {
             if token.fixed_params == 1 {
@@ -315,7 +442,7 @@ impl FiberRuntime {
         } else {
             invoke(token.callable, &[value])
         };
-        self.finish_step(context, token, outcome)
+        self.finish_step_with_defers(context, token, outcome, defer_invoke)
     }
 
     pub fn yield_root(&mut self, value: Value) -> Result<Value, FiberError> {
@@ -324,6 +451,12 @@ impl FiberRuntime {
         let caller = unsafe { (*current).caller };
         if !caller.is_null() {
             return Err(FiberError::runtime("yield outside root fiber"));
+        }
+        // SAFETY: `current` points to a live ObjFiber.
+        if unsafe { (*current).has_c_boundary() } {
+            return Err(FiberError::runtime(
+                "Cannot yield across C-FFI call boundary",
+            ));
         }
         // SAFETY: `current` points to the root ObjFiber.
         unsafe {
