@@ -337,6 +337,28 @@ impl CompiledFunction {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub enum CompiledExportKind {
+    Snapshot { register: Option<u8> },
+    Const { value: ConstValue },
+    Function,
+    Type,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CompiledExport {
+    pub name: String,
+    pub kind: CompiledExportKind,
+    pub span: Span,
+}
+
+impl CompiledExport {
+    #[must_use]
+    pub fn inserts_runtime_value(&self) -> bool {
+        !matches!(&self.kind, CompiledExportKind::Type)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct CompiledModule {
     pub bindings: Vec<CompiledBinding>,
     pub functions: Vec<CompiledFunction>,
@@ -354,6 +376,7 @@ pub struct CompiledModule {
     pub epilogue: CompiledReturn,
     pub hoisted_functions: BTreeSet<String>,
     pub hoisted_types: BTreeSet<String>,
+    pub exports: Vec<CompiledExport>,
 }
 
 impl CompiledModule {
@@ -365,5 +388,16 @@ impl CompiledModule {
     #[must_use]
     pub fn function(&self, name: &str) -> Option<&CompiledFunction> {
         self.functions.iter().find(|function| function.name == name)
+    }
+
+    #[must_use]
+    pub fn export(&self, name: &str) -> Option<&CompiledExport> {
+        self.exports.iter().find(|export| export.name == name)
+    }
+
+    pub fn runtime_exports(&self) -> impl Iterator<Item = &CompiledExport> {
+        self.exports
+            .iter()
+            .filter(|export| export.inserts_runtime_value())
     }
 }
