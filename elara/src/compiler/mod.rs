@@ -48,7 +48,7 @@ pub use ir::{
     CompiledFunction, CompiledIf, CompiledIterableBinding, CompiledIterableBindings, CompiledLoop,
     CompiledLoopControl, CompiledLoopKind, CompiledModule, CompiledPcall, CompiledPlace,
     CompiledPlaceKind, CompiledRangeBinding, CompiledReturn, ConstValue, LoopControlKind,
-    PcallKind, Truthiness,
+    MODULE_EXPORTS_REGISTER, MODULE_FIRST_LOCAL_REGISTER, PcallKind, Truthiness,
 };
 pub use iterable::{IterableError, IterableItem, IterableIterator, IterableValue};
 pub use matcher::{
@@ -142,8 +142,29 @@ pub fn compile_module(module: &Module) -> Result<CompiledModule, CompileError> {
     for statement in &module.statements {
         compiler.analyze_statement(statement)?;
     }
+    let defer_order = compiler.collect_defers_for_exit(1);
+    let close_register = compiler.first_register_for_defers(&defer_order);
     compiler.pop_scope();
     compiler.scopes.pop();
+    let hoisted_types = compiler
+        .types
+        .iter()
+        .map(|(name, _)| name.clone())
+        .collect();
+    let epilogue = CompiledReturn {
+        value: Some(CompiledExpr {
+            span: module.span,
+            kind: CompiledExprKind::Local {
+                name: "<exports>".to_string(),
+                register: Some(MODULE_EXPORTS_REGISTER),
+            },
+        }),
+        span: module.span,
+        defer_order,
+        close_register,
+        direct_call: false,
+        tail_call: false,
+    };
     Ok(CompiledModule {
         bindings: compiler.module_bindings,
         functions: compiler.functions,
@@ -157,6 +178,10 @@ pub fn compile_module(module: &Module) -> Result<CompiledModule, CompileError> {
         calls: compiler.module_calls,
         pcalls: compiler.module_pcalls,
         register_count: compiler.register_high_water,
+        exports_register: MODULE_EXPORTS_REGISTER,
+        epilogue,
+        hoisted_functions: compiler.module_hoisted_functions,
+        hoisted_types,
     })
 }
 
@@ -185,9 +210,13 @@ impl Compiler {
             loop_scope_stack: Vec::new(),
             next_loop_id: 0,
             next_defer_id: 0,
-            next_register: 1,
-            register_high_water: 1,
+            next_register: MODULE_FIRST_LOCAL_REGISTER,
+            register_high_water: MODULE_FIRST_LOCAL_REGISTER,
         }
+    }
+
+    pub(super) fn at_module_top_level(&self) -> bool {
+        self.current_function.is_none() && self.scopes.len() == 2
     }
 
     fn hoist_functions(&mut self, module: &Module) -> Result<(), CompileError> {

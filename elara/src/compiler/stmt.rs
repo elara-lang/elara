@@ -45,14 +45,28 @@ impl Compiler {
             StmtKind::Fn(decl) => self.analyze_function_declaration(decl),
             StmtKind::Var(var) => self.analyze_var_decl(var),
             StmtKind::Import(import) => {
+                if !self.at_module_top_level() {
+                    return Err(CompileError::syntax(
+                        "import is only allowed at module top level",
+                        statement.span,
+                    ));
+                }
                 self.declare_import(import);
                 Ok(())
             }
-            StmtKind::Export(export) => match &export.item {
-                ExportItem::Type(_) | ExportItem::Names(_) => Ok(()),
-                ExportItem::Fn(decl) => self.analyze_function_declaration(decl),
-                ExportItem::Var(var) => self.analyze_var_decl(var),
-            },
+            StmtKind::Export(export) => {
+                if !self.at_module_top_level() {
+                    return Err(CompileError::syntax(
+                        "export is only allowed at module top level",
+                        export.span,
+                    ));
+                }
+                match &export.item {
+                    ExportItem::Type(_) | ExportItem::Names(_) => Ok(()),
+                    ExportItem::Fn(decl) => self.analyze_function_declaration(decl),
+                    ExportItem::Var(var) => self.analyze_var_decl(var),
+                }
+            }
             StmtKind::Defer(defer) => self.analyze_defer(defer),
             StmtKind::Return(value) => self.analyze_return(statement.span, value.as_deref()),
             StmtKind::Break => self.analyze_break(statement.span),
@@ -78,7 +92,7 @@ impl Compiler {
         &mut self,
         decl: &FnDecl,
     ) -> Result<(), CompileError> {
-        let at_module_top = self.current_function.is_none() && self.scopes.len() == 2;
+        let at_module_top = self.at_module_top_level();
         if decl.method_type.is_some() {
             if !at_module_top {
                 return Err(CompileError::syntax(
