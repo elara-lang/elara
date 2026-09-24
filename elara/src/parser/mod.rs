@@ -18,6 +18,13 @@ pub struct ParseError {
     pub column: u32,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct KnownTypeNames {
+    pub structs: HashSet<String>,
+    pub enums: HashSet<String>,
+    pub aliases: HashSet<String>,
+}
+
 #[derive(Clone)]
 pub struct Parser<'a> {
     pub(super) source: &'a str,
@@ -48,6 +55,14 @@ impl<'a> Parser<'a> {
             enum_types,
             alias_types,
         }
+    }
+
+    pub fn new_with_types(source: &'a str, known: &KnownTypeNames) -> Self {
+        let mut parser = Self::new(source);
+        parser.struct_types.extend(known.structs.iter().cloned());
+        parser.enum_types.extend(known.enums.iter().cloned());
+        parser.alias_types.extend(known.aliases.iter().cloned());
+        parser
     }
 
     pub fn parse_module(&mut self) -> Result<Module, ParseError> {
@@ -376,6 +391,11 @@ impl<'a> Parser<'a> {
 
 pub fn parse_module(source: &str) -> Result<Module, ParseError> {
     let mut parser = Parser::new(source);
+    parser.parse_module()
+}
+
+pub fn parse_module_with_types(source: &str, known: &KnownTypeNames) -> Result<Module, ParseError> {
+    let mut parser = Parser::new_with_types(source, known);
     parser.parse_module()
 }
 

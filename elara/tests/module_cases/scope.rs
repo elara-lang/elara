@@ -155,7 +155,10 @@ export { base }\n\
 
     let imported =
         compile_source("import \"math\" as m\nlet x = 1\n").expect("top-level import compiles");
-    assert_eq!(imported.binding("x").expect("x").register, Some(1));
+    assert_eq!(imported.binding("m").expect("m").register, Some(1));
+    assert_eq!(imported.binding("x").expect("x").register, Some(2));
+    assert_eq!(imported.imports.len(), 1);
+    assert_eq!(imported.imports[0].key, "math");
 
     for source in [
         "fn inner() {\n    import \"math\" as m\n}\n",

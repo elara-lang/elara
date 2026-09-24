@@ -153,6 +153,13 @@ impl ModuleTypes {
 }
 
 pub fn resolve_module(module: &Module) -> Result<ModuleTypes, TypeError> {
+    resolve_module_with_imports(module, &BTreeMap::new())
+}
+
+pub fn resolve_module_with_imports(
+    module: &Module,
+    imported: &BTreeMap<String, TypeDeclInfo>,
+) -> Result<ModuleTypes, TypeError> {
     let mut raw_decls: Vec<&TypeDecl> = Vec::new();
     for statement in &module.statements {
         match &statement.kind {
@@ -175,7 +182,7 @@ pub fn resolve_module(module: &Module) -> Result<ModuleTypes, TypeError> {
                 decl.span,
             ));
         }
-        if !names.insert(decl.name.clone()) {
+        if imported.contains_key(&decl.name) || !names.insert(decl.name.clone()) {
             return Err(TypeError::new(
                 format!("Duplicate type '{}'", decl.name),
                 decl.span,
@@ -183,8 +190,9 @@ pub fn resolve_module(module: &Module) -> Result<ModuleTypes, TypeError> {
         }
     }
 
-    let lookup = |name: &str| is_builtin_type(name) || names.contains(name);
-    let mut declarations = BTreeMap::new();
+    let lookup =
+        |name: &str| is_builtin_type(name) || names.contains(name) || imported.contains_key(name);
+    let mut declarations = imported.clone();
     for decl in raw_decls {
         let kind = match &decl.def {
             TypeDef::Struct(fields) => {
