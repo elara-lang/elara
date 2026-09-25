@@ -234,6 +234,14 @@ impl<'a> Parser<'a> {
                 let value = self.decode_string_literal(&start)?;
                 Ok(self.literal_expr(Literal::String(value), &start))
             }
+            TokenKind::KwType => {
+                let token = self.advance();
+                let span = self.span_of(&token);
+                Ok(Expr {
+                    kind: ExprKind::Ident("type".to_string()),
+                    span,
+                })
+            }
             TokenKind::Ident => {
                 let name = start.lexeme.to_string();
                 if self.is_enum_type(&name) {
