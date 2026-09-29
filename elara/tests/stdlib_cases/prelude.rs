@@ -10,6 +10,7 @@ use elara::vm::{
 use super::support::{cleanup_objects, intern_value};
 
 pub fn prelude_bindings_are_auto_available_shadowable_and_print_respects_capability() {
+    super::registry::check_prelude_registry();
     let compiled = crate::common::compile_source(
         "let t = type(nil)\nlet s = tostring(true)\nlet b = bool(0)\nprint(s, b)\n",
     )

@@ -123,6 +123,14 @@ impl ModuleCache {
         self.load_module(specifier, loader)
     }
 
+    pub fn intrinsic_module(&mut self, key: &str) -> Result<Value, ModuleError> {
+        let key = normalize_module_key(key);
+        if !is_intrinsic_module(&key) {
+            return Err(ModuleError::not_found(&key));
+        }
+        self.load_intrinsic(&key)
+    }
+
     pub fn load_module(
         &mut self,
         specifier: &str,
