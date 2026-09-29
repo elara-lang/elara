@@ -4,6 +4,7 @@ pub mod gc;
 pub mod lexer;
 pub mod parser;
 pub mod status;
+pub mod stdlib;
 pub mod types;
 pub mod value;
 pub mod vm;
