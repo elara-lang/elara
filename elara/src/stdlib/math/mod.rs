@@ -8,6 +8,7 @@ use crate::value::{GcHeader, InternPool, ObjBoxedI64, ObjType, Value, val_from_i
 
 mod constants;
 mod predicates;
+mod rounding;
 
 pub use constants::{E, INF, MAX_I48, MAX_INT, MIN_I48, MIN_INT, MathConstants, NAN, PI, TAU};
 
