@@ -7,7 +7,9 @@ use crate::status::ElaraStatus;
 use crate::value::{GcHeader, InternPool, ObjBoxedI64, ObjType, Value, val_from_i64};
 
 mod constants;
+mod minmax;
 mod predicates;
+mod random;
 mod rounding;
 mod transcendental;
 
@@ -113,13 +115,33 @@ fn allocate_boxed_i64(
     }
 }
 
-#[derive(Debug, Default)]
-pub struct MathModule;
+#[derive(Debug, Clone)]
+pub struct MathModule {
+    rng: random::Xoshiro256ss,
+}
+
+impl Default for MathModule {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl MathModule {
     #[must_use]
-    pub const fn new() -> Self {
-        Self
+    pub fn new() -> Self {
+        Self::with_hash_seed(0)
+    }
+
+    #[must_use]
+    pub fn with_hash_seed(hash_seed: u64) -> Self {
+        let seed = if hash_seed == 0 {
+            random::DEFAULT_RANDOM_SEED
+        } else {
+            hash_seed
+        };
+        Self {
+            rng: random::Xoshiro256ss::from_seed(seed),
+        }
     }
 
     pub(super) fn check_arity(
