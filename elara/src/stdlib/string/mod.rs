@@ -3,9 +3,11 @@ use core::fmt;
 use crate::gc::GcAllocator;
 use crate::status::ElaraStatus;
 use crate::types::value_type_name;
-use crate::value::{GcHeader, InternPool, ObjString, ObjType, Value};
+use crate::value::{GcHeader, InternPool, ObjArray, ObjString, ObjType, Value};
 
+mod build;
 mod bytes;
+mod search;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StringError {
@@ -70,6 +72,15 @@ impl<'a> StringContext<'a> {
         };
         Ok(Value::from_obj(string.cast::<GcHeader>(), ObjType::String))
     }
+
+    pub(super) fn new_array(&mut self, values: &[Value]) -> Result<Value, StringError> {
+        let alloc = &mut *self.alloc;
+        let all_objects = &mut *self.all_objects;
+        let Some(array) = ObjArray::from_values(alloc, all_objects, self.gc_color, values) else {
+            return Err(StringError::oom());
+        };
+        Ok(Value::from_obj(array.cast::<GcHeader>(), ObjType::Array))
+    }
 }
 
 #[derive(Debug, Default)]
@@ -130,6 +141,16 @@ impl StringModule {
         // SAFETY: Callers verify the value is an ObjType::String; the payload
         // is immutable for the lifetime of the string object.
         unsafe { (*value.as_obj().cast::<ObjString>()).as_bytes() }
+    }
+
+    pub(super) fn int_argument(function: &str, value: Value) -> Result<i64, StringError> {
+        if value.is_int() {
+            Ok(value.to_i64().unwrap_or(0))
+        } else {
+            Err(StringError::runtime(format!(
+                "string.{function} expects an int"
+            )))
+        }
     }
 
     pub(super) fn index_error(value: Value) -> StringError {
