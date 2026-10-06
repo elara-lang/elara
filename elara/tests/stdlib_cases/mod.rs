@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+pub mod array_methods;
 pub mod array_query;
 pub mod array_structural;
 pub mod conversions;

@@ -6,6 +6,7 @@ use crate::types::value_type_name;
 use crate::value::{GcHeader, InternPool, ObjArray, ObjType, Value};
 use crate::vm::RaisedError;
 
+mod method;
 mod query;
 mod structural;
 

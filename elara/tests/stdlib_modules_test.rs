@@ -7,6 +7,11 @@ fn array_helpers_are_zero_based_handle_negative_indexes_and_update_versions() {
 }
 
 #[test]
+fn array_method_sugar_matches_module_functions_and_errors() {
+    stdlib_cases::array_methods::array_method_sugar_matches_module_functions_and_errors();
+}
+
+#[test]
 fn array_sort_is_stable_supports_comparators_and_returns_receiver() {
     stdlib_cases::array_query::array_sort_is_stable_supports_comparators_and_returns_receiver();
 }
