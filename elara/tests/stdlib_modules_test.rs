@@ -7,6 +7,11 @@ fn array_helpers_are_zero_based_handle_negative_indexes_and_update_versions() {
 }
 
 #[test]
+fn array_sort_is_stable_supports_comparators_and_returns_receiver() {
+    stdlib_cases::array_query::array_sort_is_stable_supports_comparators_and_returns_receiver();
+}
+
+#[test]
 fn math_constants_match_defined_values_and_types() {
     stdlib_cases::math_constants::math_constants_match_defined_values_and_types();
 }

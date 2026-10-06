@@ -4,8 +4,12 @@ use crate::gc::GcAllocator;
 use crate::status::ElaraStatus;
 use crate::types::value_type_name;
 use crate::value::{GcHeader, InternPool, ObjArray, ObjType, Value};
+use crate::vm::RaisedError;
 
+mod query;
 mod structural;
+
+pub type ArrayInvoker<'a> = dyn FnMut(Value, &[Value]) -> Result<Value, RaisedError> + 'a;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArrayError {
@@ -29,6 +33,13 @@ impl ArrayError {
     }
 
     pub(super) fn from_value_error(error: crate::value::ArrayError) -> Self {
+        Self {
+            status: error.status,
+            message: error.message,
+        }
+    }
+
+    pub(super) fn from_raised(error: RaisedError) -> Self {
         Self {
             status: error.status,
             message: error.message,
@@ -82,6 +93,18 @@ impl<'a> ArrayContext<'a> {
             return Err(ArrayError::oom());
         };
         Ok(Value::from_obj(array.cast::<GcHeader>(), ObjType::Array))
+    }
+
+    pub(super) fn new_string(&mut self, bytes: &[u8]) -> Result<Value, ArrayError> {
+        let alloc = &mut *self.alloc;
+        let all_objects = &mut *self.all_objects;
+        let Some(string) = self
+            .pool
+            .new_string(alloc, all_objects, self.gc_color, bytes)
+        else {
+            return Err(ArrayError::oom());
+        };
+        Ok(Value::from_obj(string.cast::<GcHeader>(), ObjType::String))
     }
 }
 
