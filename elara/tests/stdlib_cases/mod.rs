@@ -18,6 +18,8 @@ pub mod string_split_rep;
 mod string_transform;
 pub mod string_utf8;
 mod support;
+pub mod table_clone;
+pub mod table_helpers;
 pub mod tonumber;
 pub mod tostring;
 pub mod type_name;

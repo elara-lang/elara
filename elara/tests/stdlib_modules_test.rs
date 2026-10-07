@@ -66,3 +66,13 @@ fn string_utf8_helpers_validate_and_count_scalar_values() {
 fn string_functions_report_exact_type_and_arity_errors() {
     stdlib_cases::string_errors::string_functions_report_exact_type_and_arity_errors();
 }
+
+#[test]
+fn table_helpers_preserve_iteration_order_and_respect_frozen_and_valid_keys() {
+    stdlib_cases::table_helpers::table_helpers_preserve_iteration_order_and_respect_frozen_and_valid_keys();
+}
+
+#[test]
+fn table_clone_copies_entries_and_metatable_but_not_frozen_flag() {
+    stdlib_cases::table_clone::table_clone_copies_entries_and_metatable_but_not_frozen_flag();
+}
