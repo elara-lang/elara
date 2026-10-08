@@ -7,6 +7,7 @@ use crate::status::ElaraStatus;
 use crate::value::{GcHeader, InternPool, ObjBoxedI64, Value, val_from_i64};
 
 mod ops;
+mod shift;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BitError {
