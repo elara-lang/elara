@@ -6,6 +6,7 @@ use crate::gc::GcAllocator;
 use crate::status::ElaraStatus;
 use crate::value::{GcHeader, InternPool, ObjBoxedI64, Value, val_from_i64};
 
+mod counts;
 mod ops;
 mod shift;
 

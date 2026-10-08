@@ -3,6 +3,7 @@
 pub mod array_methods;
 pub mod array_query;
 pub mod array_structural;
+pub mod bit_errors;
 pub mod bit_ops;
 pub mod bit_rotations;
 pub mod bit_shifts;
