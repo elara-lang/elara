@@ -6,7 +6,7 @@ use crate::value::{
 };
 use crate::vm::{PreludeContext, PreludeRuntime};
 
-use super::{ArrayContext, ArrayError, ArrayInvoker, ArrayModule};
+use super::{ArrayContext, ArrayError, ArrayInvoker, ArrayModule, ensure_mutable};
 
 impl ArrayModule {
     pub fn contains(&self, args: &[Value]) -> Result<Value, ArrayError> {
@@ -66,6 +66,7 @@ impl ArrayModule {
         Self::check_arity("reverse", args, 1)?;
         let array = Self::array_argument("reverse", args[0])?;
         let pointer = array.as_obj().cast::<ObjArray>();
+        ensure_mutable(pointer)?;
         // SAFETY: `array_argument` verified this value is a live ObjArray.
         unsafe {
             let array = &mut *pointer;
@@ -93,6 +94,8 @@ impl ArrayModule {
     ) -> Result<Value, ArrayError> {
         Self::check_arity_range("sort", args, 1, 2)?;
         let array = Self::array_argument("sort", args[0])?;
+        let pointer = array.as_obj().cast::<ObjArray>();
+        ensure_mutable(pointer)?;
         let comparator = match args.get(1) {
             Some(value) => {
                 if !is_callable_value(*value) {
@@ -104,7 +107,6 @@ impl ArrayModule {
             }
             None => None,
         };
-        let pointer = array.as_obj().cast::<ObjArray>();
         let mut values = array_values(pointer);
         if let Some(comparator) = comparator {
             stable_sort(&mut values, |left, right| {

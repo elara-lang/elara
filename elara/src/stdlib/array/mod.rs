@@ -3,7 +3,7 @@ use core::fmt;
 use crate::gc::GcAllocator;
 use crate::status::ElaraStatus;
 use crate::types::value_type_name;
-use crate::value::{GcHeader, InternPool, ObjArray, ObjType, Value};
+use crate::value::{ARRAY_FLAG_FROZEN, GcHeader, InternPool, ObjArray, ObjType, Value};
 use crate::vm::RaisedError;
 
 mod method;
@@ -11,6 +11,14 @@ mod query;
 mod structural;
 
 pub type ArrayInvoker<'a> = dyn FnMut(Value, &[Value]) -> Result<Value, RaisedError> + 'a;
+
+pub(super) fn ensure_mutable(pointer: *mut ObjArray) -> Result<(), ArrayError> {
+    // SAFETY: Callers pass a live ObjArray.
+    if unsafe { (*pointer).reserved & ARRAY_FLAG_FROZEN != 0 } {
+        return Err(ArrayError::runtime("Cannot modify frozen table"));
+    }
+    Ok(())
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArrayError {

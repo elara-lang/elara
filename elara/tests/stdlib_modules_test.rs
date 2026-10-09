@@ -93,6 +93,16 @@ fn sys_telemetry_reports_clock_memory_gas_and_version() {
 }
 
 #[test]
+fn sys_env_returns_nil_for_missing_or_non_utf8_variables() {
+    stdlib_cases::sys_env::sys_env_returns_nil_for_missing_or_non_utf8_variables();
+}
+
+#[test]
+fn sys_args_is_frozen_and_reflects_host_or_cli_arguments() {
+    stdlib_cases::sys_args::sys_args_is_frozen_and_reflects_host_or_cli_arguments();
+}
+
+#[test]
 fn table_helpers_preserve_iteration_order_and_respect_frozen_and_valid_keys() {
     stdlib_cases::table_helpers::table_helpers_preserve_iteration_order_and_respect_frozen_and_valid_keys();
 }
