@@ -37,6 +37,11 @@ fn bit_functions_reject_float_and_report_exact_errors() {
 }
 
 #[test]
+fn fiber_module_functions_match_yield_keyword_and_status_strings() {
+    stdlib_cases::fiber_module::fiber_module_functions_match_yield_keyword_and_status_strings();
+}
+
+#[test]
 fn math_constants_match_defined_values_and_types() {
     stdlib_cases::math_constants::math_constants_match_defined_values_and_types();
 }
