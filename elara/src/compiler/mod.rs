@@ -25,9 +25,11 @@ mod loader;
 mod loops;
 mod matcher;
 mod methods;
+mod opcode;
 mod pattern_validate;
 mod pcall;
 mod place;
+mod proto;
 mod range;
 mod returns;
 mod stmt;
@@ -67,9 +69,14 @@ pub use matcher::{
     MatchArm, MatchRuntimeError, MatchSuccess, evaluate_match, evaluate_match_with_allocator,
 };
 pub use methods::{ARRAY_METHODS, MethodError, ResolvedMethod, resolve_method};
+pub use opcode::{Instruction, NO_JUMP};
 pub use pattern_validate::validate_pattern;
 pub use pcall::{PcallContext, PcallInvoker, protected_call};
 pub use place::{PlaceError, check_array_write_index, check_table_write_target};
+pub use proto::{
+    ELARA_MAX_CONSTANTS, ELARA_MAX_LOCALS, ELARA_MAX_REGISTERS, ELARA_MAX_UPVALUES, LineRun,
+    ObjProto, PROTO_FLAG_METHOD, PROTO_FLAG_MODULE, ProtoBuilder, ProtoContext, UpvalDesc,
+};
 pub use range::{RangeError, RangeIterator, RangeNumber};
 pub use tailcall::{TailCallError, TailCallRuntime, TraceEntry};
 pub use variadics::{

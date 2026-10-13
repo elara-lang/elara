@@ -13,4 +13,5 @@ mod match_support;
 pub mod patterns;
 mod patterns_support;
 pub mod places;
+pub mod proto;
 pub mod range_for;

@@ -2,6 +2,11 @@ mod common;
 mod compiler_cases;
 
 #[test]
+fn compiler_folds_constants_and_selects_immediates_rk_and_fused_branches() {
+    compiler_cases::proto::compiler_folds_constants_and_selects_immediates_rk_and_fused_branches();
+}
+
+#[test]
 fn compiler_resolves_scopes_upvalues_hoisting_and_inlines_consts() {
     compiler_cases::frontend::compiler_resolves_scopes_upvalues_hoisting_and_inlines_consts();
 }
