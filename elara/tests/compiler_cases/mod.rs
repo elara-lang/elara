@@ -2,6 +2,7 @@ pub mod alternatives;
 pub mod binding_patterns;
 pub mod bindings;
 pub mod destructuring;
+pub mod frontend;
 pub mod if_expr;
 pub mod iterable_for;
 pub mod iterable_for_runtime;

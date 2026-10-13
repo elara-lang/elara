@@ -2,6 +2,11 @@ mod common;
 mod compiler_cases;
 
 #[test]
+fn compiler_resolves_scopes_upvalues_hoisting_and_inlines_consts() {
+    compiler_cases::frontend::compiler_resolves_scopes_upvalues_hoisting_and_inlines_consts();
+}
+
+#[test]
 fn let_is_immutable_var_is_mutable_and_const_is_inlined_without_a_register() {
     compiler_cases::bindings::let_is_immutable_var_is_mutable_and_const_is_inlined_without_a_register();
 }
