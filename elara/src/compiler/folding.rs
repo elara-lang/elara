@@ -56,6 +56,60 @@ pub(super) fn literal_value(literal: &Literal) -> ConstValue {
     }
 }
 
+#[must_use]
+pub fn fold_constant_expr(expr: &Expr) -> Option<ConstValue> {
+    match &expr.kind {
+        ExprKind::Literal(literal) => Some(literal_value(literal)),
+        ExprKind::Unary { op, expr: operand } => {
+            let value = fold_constant_expr(operand)?;
+            eval_unary(*op, value, expr.span).ok()
+        }
+        ExprKind::Binary { op, left, right } => {
+            let left_value = fold_constant_expr(left)?;
+            match op {
+                BinaryOp::And => {
+                    if left_value.is_truthy() {
+                        fold_constant_expr(right)
+                    } else {
+                        Some(left_value)
+                    }
+                }
+                BinaryOp::Or => {
+                    if left_value.is_truthy() {
+                        Some(left_value)
+                    } else {
+                        fold_constant_expr(right)
+                    }
+                }
+                BinaryOp::NullCoalesce => {
+                    if matches!(left_value, ConstValue::Nil) {
+                        fold_constant_expr(right)
+                    } else {
+                        Some(left_value)
+                    }
+                }
+                _ => {
+                    let right_value = fold_constant_expr(right)?;
+                    eval_binary(*op, left_value, right_value, expr.span).ok()
+                }
+            }
+        }
+        ExprKind::Ternary {
+            condition,
+            then_expr,
+            else_expr,
+        } => {
+            let condition = fold_constant_expr(condition)?;
+            if condition.is_truthy() {
+                fold_constant_expr(then_expr)
+            } else {
+                fold_constant_expr(else_expr)
+            }
+        }
+        _ => None,
+    }
+}
+
 fn const_initializer_error(span: Span) -> CompileError {
     CompileError::syntax("const initializer must be a compile-time constant", span)
 }
@@ -100,6 +154,9 @@ fn eval_binary(
             let Some((left, right)) = numeric_pair(&left, &right) else {
                 return Err(const_initializer_error(span));
             };
+            if right == 0.0 {
+                return Err(const_initializer_error(span));
+            }
             Ok(ConstValue::Float(left / right))
         }
         BinaryOp::Mod => match (&left, &right) {

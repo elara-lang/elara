@@ -14,6 +14,7 @@ mod destructure;
 mod error;
 mod export;
 mod expr;
+mod exprdesc;
 mod folding;
 mod if_expr;
 mod import;
@@ -48,6 +49,12 @@ pub use destructure::{
     match_pattern_bindings, match_pattern_bindings_with_allocator,
 };
 pub use error::CompileError;
+pub use exprdesc::{
+    ExprDesc, ExprKind, RK_CONST_BIT, RK_MAX_CONSTANT, RkOperand, concat_jump_list,
+    decode_small_int, emit_jump, encode_small_int, invert_condition, patch_jump_list_to,
+    patch_jump_list_to_here, select_rk,
+};
+pub use folding::fold_constant_expr;
 pub use interface::{ModuleInterface, ModuleValueKind};
 pub use ir::{
     AssignmentStep, CallStep, CompiledArgument, CompiledAssignment, CompiledBinding,
@@ -69,7 +76,10 @@ pub use matcher::{
     MatchArm, MatchRuntimeError, MatchSuccess, evaluate_match, evaluate_match_with_allocator,
 };
 pub use methods::{ARRAY_METHODS, MethodError, ResolvedMethod, resolve_method};
-pub use opcode::{Instruction, NO_JUMP};
+pub use opcode::{
+    ELARA_SBX_BIAS, ELARA_SJ_BIAS, Instruction, NO_JUMP, OP_COALESCE, OP_EQ, OP_EQI, OP_JMP, OP_LE,
+    OP_LEI, OP_LT, OP_LTI, OP_TEST, OP_TESTSET,
+};
 pub use pattern_validate::validate_pattern;
 pub use pcall::{PcallContext, PcallInvoker, protected_call};
 pub use place::{PlaceError, check_array_write_index, check_table_write_target};

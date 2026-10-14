@@ -341,5 +341,7 @@ pub fn compiler_folds_constants_and_selects_immediates_rk_and_fused_branches() {
     assert_eq!(constant_error.status, ElaraStatus::ErrSyntax);
     assert_eq!(constant_error.message, "Constant pool overflow (max 65535)");
 
+    super::exprdesc::check_exprdesc_folding_and_jumps();
+
     cleanup_proto_objects(&mut alloc, all_objects, &mut pool);
 }
