@@ -1,6 +1,7 @@
 pub mod alternatives;
 pub mod binding_patterns;
 pub mod bindings;
+pub mod control_flow;
 pub mod destructuring;
 mod exprdesc;
 pub mod frontend;

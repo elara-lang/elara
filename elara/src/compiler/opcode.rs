@@ -2,7 +2,17 @@ pub const NO_JUMP: u32 = u32::MAX;
 pub const ELARA_SBX_BIAS: i32 = 32767;
 pub const ELARA_SJ_BIAS: i32 = 8_388_607;
 
+pub const OP_MOVE: u8 = 0x01;
+pub const OP_LOADI: u8 = 0x02;
+pub const OP_LOADBOOL: u8 = 0x05;
+pub const OP_LOADNIL: u8 = 0x04;
+pub const OP_CLOSE: u8 = 0x08;
+pub const OP_NOP: u8 = 0x00;
 pub const OP_JMP: u8 = 0x2E;
+pub const OP_FORPREP: u8 = 0x2F;
+pub const OP_FORLOOP: u8 = 0x30;
+pub const OP_FORIN: u8 = 0x31;
+pub const OP_RETURN: u8 = 0x35;
 pub const OP_EQ: u8 = 0x28;
 pub const OP_LT: u8 = 0x29;
 pub const OP_LE: u8 = 0x2A;

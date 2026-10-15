@@ -2,6 +2,11 @@ mod common;
 mod compiler_cases;
 
 #[test]
+fn compiler_compiles_patterns_match_loops_and_defer_closing_on_all_exits() {
+    compiler_cases::control_flow::compiler_compiles_patterns_match_loops_and_defer_closing_on_all_exits();
+}
+
+#[test]
 fn compiler_folds_constants_and_selects_immediates_rk_and_fused_branches() {
     compiler_cases::proto::compiler_folds_constants_and_selects_immediates_rk_and_fused_branches();
 }
