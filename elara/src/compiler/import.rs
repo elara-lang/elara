@@ -214,7 +214,7 @@ impl Compiler {
                 let register = if binding.kind == CompiledImportBindingKind::Type {
                     None
                 } else {
-                    let register = self.allocate_register(binding.span)?;
+                    let register = self.allocate_local(binding.span)?;
                     self.insert_symbol_current(
                         binding.local_name.clone(),
                         Symbol {

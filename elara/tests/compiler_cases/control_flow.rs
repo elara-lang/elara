@@ -176,5 +176,7 @@ fn flow(v: int) -> int {\n\
     );
     assert_jumps_in_range(&function_code);
 
+    super::pattern_codegen::check_pattern_match_codegen();
+
     cleanup_proto_objects(&mut alloc, all_objects, &mut pool);
 }
