@@ -73,6 +73,85 @@ pub const ALL_OPCODES: [u8; OPCODE_COUNT] = [
     OP_CLOSURE,
 ];
 
+pub const OPCODE_NAMES: [&str; OPCODE_COUNT] = [
+    "OP_NOP",
+    "OP_MOVE",
+    "OP_LOADI",
+    "OP_LOADK",
+    "OP_LOADNIL",
+    "OP_LOADBOOL",
+    "OP_GETUPVAL",
+    "OP_SETUPVAL",
+    "OP_CLOSE",
+    "OP_NEWARRAY",
+    "OP_NEWTABLE",
+    "OP_NEWSTRUCT",
+    "OP_NEWENUM",
+    "OP_NEWTUPLE",
+    "OP_GETTAB",
+    "OP_SETTAB",
+    "OP_GETI",
+    "OP_SETI",
+    "OP_GETFIELD",
+    "OP_SETFIELD",
+    "OP_SETLIST",
+    "OP_SELF",
+    "OP_ADD",
+    "OP_ADDI",
+    "OP_SUB",
+    "OP_MUL",
+    "OP_DIV",
+    "OP_MOD",
+    "OP_POW",
+    "OP_UNM",
+    "OP_BAND",
+    "OP_BOR",
+    "OP_BXOR",
+    "OP_SHL",
+    "OP_SHR",
+    "OP_BNOT",
+    "OP_NOT",
+    "OP_LEN",
+    "OP_CONCAT_N",
+    "OP_IN",
+    "OP_EQ",
+    "OP_LT",
+    "OP_LE",
+    "OP_TEST",
+    "OP_TESTSET",
+    "OP_COALESCE",
+    "OP_JMP",
+    "OP_FORPREP",
+    "OP_FORLOOP",
+    "OP_FORIN",
+    "OP_CALL",
+    "OP_TAILCALL",
+    "OP_PCALL",
+    "OP_RETURN",
+    "OP_VARARG",
+    "OP_YIELD",
+    "OP_IMPORT",
+    "OP_EQI",
+    "OP_LTI",
+    "OP_LEI",
+    "OP_ISTYPE",
+    "OP_CHECKTYPE",
+    "OP_GETTAG",
+    "OP_ARRAYSPREAD",
+    "OP_CALL_ARR",
+    "OP_TAILCALL_ARR",
+    "OP_PCALL_ARR",
+    "OP_CLOSURE",
+];
+
+#[must_use]
+pub fn opcode_name(opcode: u8) -> &'static str {
+    OPCODE_NAMES
+        .get(opcode as usize)
+        .copied()
+        .unwrap_or("OP_UNKNOWN")
+}
+
 pub const OP_MOVE: u8 = 0x01;
 pub const OP_LOADI: u8 = 0x02;
 pub const OP_LOADK: u8 = 0x03;
