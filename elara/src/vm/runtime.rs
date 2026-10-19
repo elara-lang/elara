@@ -1,0 +1,277 @@
+use core::mem::size_of;
+use core::ptr::{NonNull, null_mut};
+
+use crate::compiler::ObjProto;
+use crate::gc::GcAllocator;
+use crate::status::ElaraStatus;
+use crate::value::{
+    GcHeader, InternPool, ObjBoxedI64, ObjString, ObjType, Value, array_from_values,
+    table_from_entries,
+};
+
+use super::{ObjUpvalue, RaisedError};
+
+pub type NativeCall = for<'a> fn(&mut Vm<'a>, &[Value], usize) -> Result<Value, RaisedError>;
+
+#[repr(C, align(8))]
+pub struct ObjNativeFn {
+    pub header: GcHeader,
+    pub function: NativeCall,
+    pub data: usize,
+    pub name: *mut ObjString,
+}
+
+#[repr(C, align(8))]
+pub struct ObjClosure {
+    pub header: GcHeader,
+    pub proto: *mut ObjProto,
+    pub upvalue_count: u8,
+    pub reserved: [u8; 7],
+    pub upvalues: *mut *mut ObjUpvalue,
+}
+
+pub(super) struct OpenUpvalue {
+    pub frame_id: u64,
+    pub register: u8,
+    pub upvalue: *mut ObjUpvalue,
+}
+
+pub(super) struct ActiveFrame {
+    pub id: u64,
+    pub regs: *mut Value,
+    pub reg_count: usize,
+    pub closure: *mut ObjClosure,
+}
+
+pub struct Vm<'a> {
+    pub alloc: &'a mut GcAllocator,
+    pub all_objects: &'a mut *mut GcHeader,
+    pub pool: &'a mut InternPool,
+    pub gc_color: u8,
+    pub(super) frames: Vec<ActiveFrame>,
+    pub(super) open_upvalues: Vec<OpenUpvalue>,
+    pub(super) next_frame_id: u64,
+}
+
+fn oom() -> RaisedError {
+    RaisedError::at(ElaraStatus::ErrOom, "Out of memory", Value::NIL)
+}
+
+impl<'a> Vm<'a> {
+    pub fn new(
+        alloc: &'a mut GcAllocator,
+        all_objects: &'a mut *mut GcHeader,
+        pool: &'a mut InternPool,
+        gc_color: u8,
+    ) -> Self {
+        Self {
+            alloc,
+            all_objects,
+            pool,
+            gc_color,
+            frames: Vec::new(),
+            open_upvalues: Vec::new(),
+            next_frame_id: 0,
+        }
+    }
+
+    fn link_header(&mut self, header: *mut GcHeader) {
+        // SAFETY: `header` points to a freshly initialized object that is not
+        // yet linked into the intrusive object list.
+        unsafe {
+            (*header).next = *self.all_objects;
+            *self.all_objects = header;
+        }
+    }
+
+    pub fn new_string(&mut self, bytes: &[u8]) -> Result<Value, RaisedError> {
+        let string = {
+            let alloc = &mut *self.alloc;
+            let all_objects = &mut *self.all_objects;
+            self.pool
+                .new_string(alloc, all_objects, self.gc_color, bytes)
+        }
+        .ok_or_else(oom)?;
+        Ok(Value::from_obj(string.cast::<GcHeader>(), ObjType::String))
+    }
+
+    pub fn new_array(&mut self, values: &[Value]) -> Result<Value, RaisedError> {
+        let alloc = &mut *self.alloc;
+        let all_objects = &mut *self.all_objects;
+        array_from_values(values, alloc, all_objects, self.gc_color)
+            .map_err(|error| RaisedError::at(error.status, error.message, Value::NIL))
+    }
+
+    pub fn new_table(&mut self, entries: &[(Value, Value)]) -> Result<Value, RaisedError> {
+        let alloc = &mut *self.alloc;
+        let all_objects = &mut *self.all_objects;
+        table_from_entries(entries, alloc, all_objects, self.gc_color)
+            .map_err(|error| RaisedError::at(error.status, error.message, Value::NIL))
+    }
+
+    pub fn new_native(
+        &mut self,
+        name: &str,
+        function: NativeCall,
+        data: usize,
+    ) -> Result<Value, RaisedError> {
+        let name = self.new_string(name.as_bytes())?;
+        let raw = self
+            .alloc
+            .alloc_bytes(size_of::<ObjNativeFn>())
+            .ok_or_else(oom)?;
+        let pointer = raw.as_ptr().cast::<ObjNativeFn>();
+        // SAFETY: `raw` is an aligned allocation of `size_of::<ObjNativeFn>()`
+        // bytes, and `name` is a live Value holding an ObjString pointer.
+        unsafe {
+            pointer.write(ObjNativeFn {
+                header: GcHeader::new(ObjType::NativeFn, self.gc_color),
+                function,
+                data,
+                name: name.as_obj().cast::<ObjString>(),
+            });
+        }
+        self.link_header(pointer.cast::<GcHeader>());
+        // SAFETY: `pointer` was just allocated and linked.
+        Ok(unsafe {
+            Value::from_obj(
+                NonNull::new_unchecked(pointer.cast::<GcHeader>()),
+                ObjType::NativeFn,
+            )
+        })
+    }
+
+    pub(super) fn allocate_boxed_value(&mut self, value: i64) -> Result<Value, RaisedError> {
+        let raw = self
+            .alloc
+            .alloc_bytes(size_of::<ObjBoxedI64>())
+            .ok_or_else(oom)?;
+        let pointer = raw.as_ptr().cast::<ObjBoxedI64>();
+        // SAFETY: `raw` is an aligned allocation of `size_of::<ObjBoxedI64>()`.
+        unsafe {
+            pointer.write(ObjBoxedI64::new(value, self.gc_color));
+        }
+        self.link_header(pointer.cast::<GcHeader>());
+        Ok(unsafe {
+            Value::from_obj(
+                NonNull::new_unchecked(pointer.cast::<GcHeader>()),
+                ObjType::BoxedI64,
+            )
+        })
+    }
+
+    pub fn new_closure(&mut self, proto: *mut ObjProto) -> Result<Value, RaisedError> {
+        let closure = self.allocate_closure(proto)?;
+        // SAFETY: `closure` was just allocated and is linked into all objects.
+        Ok(unsafe {
+            Value::from_obj(
+                NonNull::new_unchecked(closure.cast::<GcHeader>()),
+                ObjType::Closure,
+            )
+        })
+    }
+
+    pub(super) fn allocate_closure(
+        &mut self,
+        proto: *mut ObjProto,
+    ) -> Result<*mut ObjClosure, RaisedError> {
+        // SAFETY: All callers pass a live ObjProto pointer from a child slot.
+        let count = unsafe { (*proto).upvalue_count as usize };
+        let mut upvalues = null_mut();
+        if count > 0 {
+            let bytes = count
+                .checked_mul(size_of::<*mut ObjUpvalue>())
+                .ok_or_else(oom)?;
+            let raw = self.alloc.alloc_bytes(bytes).ok_or_else(oom)?;
+            let pointers = raw.as_ptr().cast::<*mut ObjUpvalue>();
+            // SAFETY: `pointers` owns `count` slots for upvalue pointers.
+            unsafe {
+                for index in 0..count {
+                    pointers.add(index).write(null_mut());
+                }
+            }
+            upvalues = pointers;
+        }
+        let raw = self
+            .alloc
+            .alloc_bytes(size_of::<ObjClosure>())
+            .ok_or_else(oom)?;
+        let pointer = raw.as_ptr().cast::<ObjClosure>();
+        // SAFETY: `raw` is an aligned allocation of `size_of::<ObjClosure>()`.
+        unsafe {
+            pointer.write(ObjClosure {
+                header: GcHeader::new(ObjType::Closure, self.gc_color),
+                proto,
+                upvalue_count: count as u8,
+                reserved: [0; 7],
+                upvalues,
+            });
+        }
+        self.link_header(pointer.cast::<GcHeader>());
+        Ok(pointer)
+    }
+
+    pub(super) fn capture_upvalue(
+        &mut self,
+        frame_id: u64,
+        register: u8,
+        location: *mut Value,
+    ) -> Result<*mut ObjUpvalue, RaisedError> {
+        if let Some(open) = self
+            .open_upvalues
+            .iter()
+            .find(|open| open.frame_id == frame_id && open.register == register)
+        {
+            return Ok(open.upvalue);
+        }
+        let raw = self
+            .alloc
+            .alloc_bytes(size_of::<ObjUpvalue>())
+            .ok_or_else(oom)?;
+        let pointer = raw.as_ptr().cast::<ObjUpvalue>();
+        // SAFETY: `raw` is an aligned allocation of `size_of::<ObjUpvalue>()`.
+        unsafe {
+            pointer.write(ObjUpvalue {
+                header: GcHeader::new(ObjType::Upvalue, self.gc_color),
+                location,
+                closed: Value::NIL,
+                next_open: null_mut(),
+                stack_idx: u32::from(register),
+                reserved: 0,
+            });
+        }
+        self.link_header(pointer.cast::<GcHeader>());
+        self.open_upvalues.push(OpenUpvalue {
+            frame_id,
+            register,
+            upvalue: pointer,
+        });
+        Ok(pointer)
+    }
+
+    pub(super) fn close_upvalues_from(&mut self, frame_id: u64, min_register: u8) {
+        let mut index = 0;
+        while index < self.open_upvalues.len() {
+            let open = &self.open_upvalues[index];
+            if open.frame_id == frame_id && open.register >= min_register {
+                let upvalue = self.open_upvalues.remove(index).upvalue;
+                // SAFETY: `upvalue` is a live open ObjUpvalue in the list.
+                unsafe {
+                    let upvalue = &mut *upvalue;
+                    if upvalue.stack_idx != ObjUpvalue::CLOSED_STACK_IDX {
+                        upvalue.closed = *upvalue.location;
+                        upvalue.location = &raw mut upvalue.closed;
+                        upvalue.stack_idx = ObjUpvalue::CLOSED_STACK_IDX;
+                        upvalue.next_open = null_mut();
+                    }
+                }
+            } else {
+                index += 1;
+            }
+        }
+    }
+
+    pub(super) fn close_frame_upvalues(&mut self, frame_id: u64) {
+        self.close_upvalues_from(frame_id, 0);
+    }
+}

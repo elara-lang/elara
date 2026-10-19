@@ -1,8 +1,11 @@
 pub mod error;
+mod execute;
 pub mod fiber;
 pub mod intrinsics;
 pub mod module;
+mod ops;
 pub mod prelude;
+mod runtime;
 pub mod upvalue;
 
 pub use error::{
@@ -25,4 +28,5 @@ pub use prelude::{
     PRELUDE_ENTRIES, PRELUDE_NAMES, PreludeBinding, PreludeContext, PreludeEntry, PreludeEntryKind,
     PreludeInvoker, PreludeRegistry, PreludeRuntime,
 };
+pub use runtime::{NativeCall, ObjClosure, ObjNativeFn, Vm};
 pub use upvalue::ObjUpvalue;
