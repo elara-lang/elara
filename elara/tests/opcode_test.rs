@@ -1,6 +1,11 @@
 mod opcode_cases;
 
 #[test]
+fn fused_branches_consume_trailing_op_jmp() {
+    opcode_cases::fused::fused_branches_consume_trailing_op_jmp();
+}
+
+#[test]
 fn disassembler_prints_all_68_opcodes_with_operands() {
     opcode_cases::disasm::disassembler_prints_all_68_opcodes_with_operands();
 }

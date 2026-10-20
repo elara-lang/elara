@@ -682,6 +682,94 @@ impl Vm<'_> {
         let key = self.new_string(name)?;
         self.table_set_value(methods_value, key, method)
     }
+
+    pub(super) fn equal_value(&mut self, left: Value, right: Value) -> Result<bool, RaisedError> {
+        let left_table = left.is_obj_type(ObjType::Table);
+        let right_table = right.is_obj_type(ObjType::Table);
+        if left_table || right_table {
+            if !(left_table && right_table) {
+                return Ok(false);
+            }
+            if let Some(metamethod) = metamethods::lookup_metamethod(left, "__eq")
+                .or_else(|| metamethods::lookup_metamethod(right, "__eq"))
+            {
+                let result = self.call_value(metamethod, &[left, right])?;
+                return Ok(result.is_truthy());
+            }
+            return Ok(left.val_equal(right));
+        }
+        if let Some((metamethod, args)) = metamethods::binary_metamethod(left, right, "__eq") {
+            let result = self.call_value(metamethod, &args)?;
+            return Ok(result.is_truthy());
+        }
+        Ok(left.val_equal(right))
+    }
+
+    pub(super) fn compare_value(
+        &mut self,
+        op: BinaryOp,
+        left: Value,
+        right: Value,
+    ) -> Result<bool, RaisedError> {
+        if let Some(result) = native_compare(op, left, right) {
+            return Ok(result);
+        }
+        if op == BinaryOp::Le
+            && let Some((metamethod, args)) = metamethods::binary_metamethod(right, left, "__lt")
+        {
+            let result = self.call_value(metamethod, &args)?;
+            return Ok(!result.is_truthy());
+        }
+        let name = if op == BinaryOp::Lt { "__lt" } else { "__le" };
+        if let Some((metamethod, args)) = metamethods::binary_metamethod(left, right, name) {
+            let result = self.call_value(metamethod, &args)?;
+            return Ok(result.is_truthy());
+        }
+        Err(self.runtime_error(format!(
+            "Attempt to compare {} and {}",
+            value_type_name(left),
+            value_type_name(right)
+        )))
+    }
+}
+
+fn native_compare(op: BinaryOp, left: Value, right: Value) -> Option<bool> {
+    if left.is_number() && right.is_number() {
+        if let (Some(left_int), Some(right_int)) = (left.to_i64(), right.to_i64()) {
+            return Some(match op {
+                BinaryOp::Lt => left_int < right_int,
+                BinaryOp::Le => left_int <= right_int,
+                _ => false,
+            });
+        }
+        let left = number_f64(left)?;
+        let right = number_f64(right)?;
+        if left.is_nan() || right.is_nan() {
+            return Some(false);
+        }
+        return Some(match op {
+            BinaryOp::Lt => left < right,
+            BinaryOp::Le => left <= right,
+            _ => false,
+        });
+    }
+    if let (Some(left_bytes), Some(right_bytes)) = (string_bytes(left), string_bytes(right)) {
+        return Some(match op {
+            BinaryOp::Lt => left_bytes < right_bytes,
+            BinaryOp::Le => left_bytes <= right_bytes,
+            _ => false,
+        });
+    }
+    if left.is_bool() && right.is_bool() {
+        let left = left.as_bool();
+        let right = right.as_bool();
+        return Some(match op {
+            BinaryOp::Lt => !left && right,
+            BinaryOp::Le => !left || right,
+            _ => false,
+        });
+    }
+    None
 }
 
 fn metamethod_name(op: BinaryOp) -> &'static str {

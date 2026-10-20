@@ -1,6 +1,7 @@
 pub mod error;
 mod execute;
 pub mod fiber;
+mod ic;
 pub mod intrinsics;
 pub mod module;
 mod ops;
