@@ -6,9 +6,10 @@ use crate::compiler::{
     OP_CALL_ARR, OP_CLOSE, OP_CLOSURE, OP_COALESCE, OP_CONCAT_N, OP_DIV, OP_EQ, OP_EQI,
     OP_GETFIELD, OP_GETI, OP_GETTAB, OP_GETUPVAL, OP_JMP, OP_LE, OP_LEI, OP_LEN, OP_LOADBOOL,
     OP_LOADI, OP_LOADK, OP_LOADNIL, OP_LT, OP_LTI, OP_MOD, OP_MOVE, OP_MUL, OP_NEWARRAY,
-    OP_NEWENUM, OP_NEWSTRUCT, OP_NEWTABLE, OP_NEWTUPLE, OP_NOT, OP_POW, OP_RETURN, OP_SELF,
-    OP_SETFIELD, OP_SETI, OP_SETLIST, OP_SETTAB, OP_SETUPVAL, OP_SHL, OP_SHR, OP_SUB, OP_TEST,
-    OP_TESTSET, OP_UNM, OP_VARARG, ObjProto,
+    OP_NEWENUM, OP_NEWSTRUCT, OP_NEWTABLE, OP_NEWTUPLE, OP_NOT, OP_PCALL, OP_PCALL_ARR, OP_POW,
+    OP_RETURN, OP_SELF, OP_SETFIELD, OP_SETI, OP_SETLIST, OP_SETTAB, OP_SETUPVAL, OP_SHL, OP_SHR,
+    OP_SUB, OP_TAILCALL, OP_TAILCALL_ARR, OP_TEST, OP_TESTSET, OP_UNM, OP_VARARG, OP_YIELD,
+    ObjProto,
 };
 use crate::status::ElaraStatus;
 use crate::value::{
@@ -16,8 +17,8 @@ use crate::value::{
     ObjType, Value, array_set,
 };
 
-use super::RaisedError;
 use super::runtime::{ActiveFrame, ObjClosure, ObjNativeFn, Vm};
+use super::{RaisedError, is_catchable_status};
 
 const REGISTER_ERROR: &str = "Register out of bounds";
 
@@ -126,6 +127,39 @@ fn array_values(value: Value) -> Result<Vec<Value>, RaisedError> {
     Ok(unsafe { core::slice::from_raw_parts(array.data, array.len as usize).to_vec() })
 }
 
+fn resolve_call_args(
+    regs: &[Value],
+    base: u8,
+    b: u8,
+    open_top: usize,
+) -> Result<Vec<Value>, RaisedError> {
+    if b == 0 {
+        let start = base as usize + 1;
+        if open_top < start {
+            return Err(RaisedError::runtime(
+                "Invalid open-top call window",
+                Value::NIL,
+            ));
+        }
+        let mut args = Vec::with_capacity(open_top - start);
+        for index in start..open_top {
+            let register = u8::try_from(index)
+                .map_err(|_| RaisedError::runtime("Register out of bounds", Value::NIL))?;
+            args.push(reg(regs, register)?);
+        }
+        return Ok(args);
+    }
+    let count = b as usize - 1;
+    let mut args = Vec::with_capacity(count);
+    for index in 0..count {
+        let register = base
+            .checked_add(1 + index as u8)
+            .ok_or_else(|| RaisedError::runtime("Register out of bounds", Value::NIL))?;
+        args.push(reg(regs, register)?);
+    }
+    Ok(args)
+}
+
 impl<'a> Vm<'a> {
     pub fn execute(&mut self, callee: Value, args: &[Value]) -> Result<Value, RaisedError> {
         self.call_value(callee, args)
@@ -210,16 +244,39 @@ impl<'a> Vm<'a> {
         };
         let frame_id = self.next_frame_id;
         self.next_frame_id += 1;
+        let frame_open_top = self.open_top;
         self.frames.push(ActiveFrame {
             id: frame_id,
             regs: regs.as_mut_ptr(),
             reg_count: regs.len(),
             closure,
+            open_top: frame_open_top,
         });
+        self.open_top = 0;
         let outcome = self.run_loop(proto, closure, frame_id, &mut regs, &varargs);
         self.close_frame_upvalues(frame_id);
         self.frames.pop();
+        self.open_top = frame_open_top;
         outcome
+    }
+
+    fn protected_call_value(
+        &mut self,
+        callee: Value,
+        args: &[Value],
+    ) -> Result<Value, RaisedError> {
+        match self.call_value(callee, args) {
+            Ok(value) => self.new_tuple(&[Value::TRUE, value]),
+            Err(error) if is_catchable_status(error.status) => {
+                let payload = if error.payload.is_nil() {
+                    self.new_string(error.message.as_bytes())?
+                } else {
+                    error.payload
+                };
+                self.new_tuple(&[Value::FALSE, payload])
+            }
+            Err(error) => Err(error),
+        }
     }
 
     fn run_loop(
@@ -641,32 +698,63 @@ impl<'a> Vm<'a> {
                         })?;
                     }
                 }
-                OP_CALL => {
-                    if b == 0 {
-                        return Err(self.runtime_error("Open-top call is not supported"));
-                    }
+                OP_CALL | OP_TAILCALL | OP_PCALL => {
                     let callee = reg(regs, a)?;
-                    let mut args = Vec::with_capacity(b as usize - 1);
-                    for index in 0..b as usize - 1 {
-                        args.push(reg(regs, a.saturating_add(1 + index as u8))?);
-                    }
-                    let result = self.call_value(callee, &args)?;
-                    if c == 1 {
-                        set_reg(regs, a, result)?;
+                    let open_top = self.frames.last().map(|frame| frame.open_top).unwrap_or(0);
+                    let args = resolve_call_args(regs, a, b, open_top)?;
+                    match opcode {
+                        OP_CALL => {
+                            let result = self.call_value(callee, &args)?;
+                            if c == 1 {
+                                set_reg(regs, a, result)?;
+                            }
+                        }
+                        OP_TAILCALL => {
+                            self.close_frame_upvalues(frame_id);
+                            let result = self.call_value(callee, &args)?;
+                            return Ok(result);
+                        }
+                        OP_PCALL => {
+                            let result = self.protected_call_value(callee, &args)?;
+                            set_reg(regs, a, result)?;
+                        }
+                        _ => unreachable!(),
                     }
                 }
-                OP_CALL_ARR => {
+                OP_CALL_ARR | OP_TAILCALL_ARR | OP_PCALL_ARR => {
                     let callee = reg(regs, a)?;
                     let args_array = reg(regs, b)?;
                     let args = array_values(args_array)?;
-                    let result = self.call_value(callee, &args)?;
-                    if c == 1 {
-                        set_reg(regs, a, result)?;
+                    match opcode {
+                        OP_CALL_ARR => {
+                            let result = self.call_value(callee, &args)?;
+                            if c == 1 {
+                                set_reg(regs, a, result)?;
+                            }
+                        }
+                        OP_TAILCALL_ARR => {
+                            self.close_frame_upvalues(frame_id);
+                            let result = self.call_value(callee, &args)?;
+                            return Ok(result);
+                        }
+                        OP_PCALL_ARR => {
+                            let result = self.protected_call_value(callee, &args)?;
+                            set_reg(regs, a, result)?;
+                        }
+                        _ => unreachable!(),
                     }
                 }
                 OP_VARARG => {
                     let array = self.new_array(varargs)?;
                     set_reg(regs, a, array)?;
+                }
+                OP_YIELD => {
+                    let value = if b != 0 { reg(regs, a)? } else { Value::NIL };
+                    return Err(RaisedError::at(
+                        ElaraStatus::Yield,
+                        "Execution yielded",
+                        value,
+                    ));
                 }
                 OP_RETURN => {
                     let value = if b != 0 { reg(regs, a)? } else { Value::NIL };

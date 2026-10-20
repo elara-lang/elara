@@ -9,3 +9,8 @@ fn vm_executes_calls_returns_tuples_spread_variadics_methods_and_metamethods() {
 fn vm_fused_branches_and_inline_caches_produce_correct_results_on_mutation() {
     vm_cases::fused_ic::vm_fused_branches_and_inline_caches_produce_correct_results_on_mutation();
 }
+
+#[test]
+fn array_call_forms_handle_spread_and_open_top_conventions() {
+    vm_cases::calls::array_call_forms_handle_spread_and_open_top_conventions();
+}
