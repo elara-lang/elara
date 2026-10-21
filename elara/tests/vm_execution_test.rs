@@ -19,3 +19,8 @@ fn array_call_forms_handle_spread_and_open_top_conventions() {
 fn istype_checktype_gettag_and_struct_enum_constructors_execute() {
     vm_cases::types_loops::istype_checktype_gettag_and_struct_enum_constructors_execute();
 }
+
+#[test]
+fn vm_stack_growth_rebases_frames_and_open_upvalues() {
+    vm_cases::frames::vm_stack_growth_rebases_frames_and_open_upvalues();
+}

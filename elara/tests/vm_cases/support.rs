@@ -8,7 +8,7 @@ use elara::value::{
     GcHeader, InternPool, MapEntry, ObjArray, ObjBoxedI64, ObjEnum, ObjString, ObjStruct, ObjTable,
     ObjTuple, ObjType, Value,
 };
-use elara::vm::{ObjClosure, ObjNativeFn, ObjUpvalue};
+use elara::vm::{CallFrame, ObjClosure, ObjFiber, ObjNativeFn, ObjUpvalue};
 
 pub fn span() -> Span {
     Span {
@@ -187,6 +187,22 @@ pub fn cleanup_vm_objects(
                         );
                     }
                     alloc.free_bytes(current.cast::<u8>(), size_of::<ObjTypeInfo>());
+                }
+                ObjType::Fiber => {
+                    let fiber = current.cast::<ObjFiber>();
+                    if !(*fiber).stack.is_null() {
+                        alloc.free_bytes(
+                            (*fiber).stack.cast::<u8>(),
+                            (*fiber).stack_capacity as usize * size_of::<Value>(),
+                        );
+                    }
+                    if !(*fiber).frames.is_null() {
+                        alloc.free_bytes(
+                            (*fiber).frames.cast::<u8>(),
+                            (*fiber).frame_capacity as usize * size_of::<CallFrame>(),
+                        );
+                    }
+                    alloc.free_bytes(current.cast::<u8>(), size_of::<ObjFiber>());
                 }
                 _ => {}
             }
