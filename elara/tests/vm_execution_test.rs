@@ -14,3 +14,8 @@ fn vm_fused_branches_and_inline_caches_produce_correct_results_on_mutation() {
 fn array_call_forms_handle_spread_and_open_top_conventions() {
     vm_cases::calls::array_call_forms_handle_spread_and_open_top_conventions();
 }
+
+#[test]
+fn istype_checktype_gettag_and_struct_enum_constructors_execute() {
+    vm_cases::types_loops::istype_checktype_gettag_and_struct_enum_constructors_execute();
+}

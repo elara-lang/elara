@@ -3,6 +3,7 @@ use core::mem::size_of;
 use elara::ast::Span;
 use elara::compiler::{ConstValue, ObjProto, ProtoBuilder, ProtoContext};
 use elara::gc::GcAllocator;
+use elara::types::ObjTypeInfo;
 use elara::value::{
     GcHeader, InternPool, MapEntry, ObjArray, ObjBoxedI64, ObjEnum, ObjString, ObjStruct, ObjTable,
     ObjTuple, ObjType, Value,
@@ -176,6 +177,16 @@ pub fn cleanup_vm_objects(
                         (*(*instance).ty).variant_field_count((*instance).variant)
                     };
                     alloc.free_bytes(current.cast::<u8>(), ObjEnum::alloc_size(field_count));
+                }
+                ObjType::TypeInfo => {
+                    let info = current.cast::<ObjTypeInfo>();
+                    if !(*info).tuple_elements.is_null() {
+                        alloc.free_bytes(
+                            (*info).tuple_elements.cast::<u8>(),
+                            (*info).tuple_arity as usize * size_of::<*mut ObjTypeInfo>(),
+                        );
+                    }
+                    alloc.free_bytes(current.cast::<u8>(), size_of::<ObjTypeInfo>());
                 }
                 _ => {}
             }

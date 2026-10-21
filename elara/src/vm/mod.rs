@@ -3,10 +3,12 @@ mod execute;
 pub mod fiber;
 mod ic;
 pub mod intrinsics;
+mod loops;
 pub mod module;
 mod ops;
 pub mod prelude;
 mod runtime;
+mod type_ops;
 pub mod upvalue;
 
 pub use error::{
