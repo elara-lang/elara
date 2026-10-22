@@ -1,9 +1,10 @@
 use core::ptr::{NonNull, null_mut};
 
 use elara::compiler::{
-    Instruction, OP_CALL, OP_COALESCE, OP_EQ, OP_EQI, OP_GETFIELD, OP_JMP, OP_LE, OP_LEI, OP_LOADI,
-    OP_LOADNIL, OP_LT, OP_LTI, OP_NEWTABLE, OP_NEWTUPLE, OP_RETURN, OP_SELF, OP_SETFIELD, OP_TEST,
-    OP_TESTSET, ProtoBuilder, ProtoContext,
+    ConstValue, Instruction, OP_CALL, OP_COALESCE, OP_EQ, OP_EQI, OP_GETFIELD, OP_IN, OP_JMP,
+    OP_LE, OP_LEI, OP_LOADI, OP_LOADNIL, OP_LT, OP_LTI, OP_NEWARRAY, OP_NEWTABLE, OP_NEWTUPLE,
+    OP_NOP, OP_RETURN, OP_SELF, OP_SETFIELD, OP_SETLIST, OP_TEST, OP_TESTSET, ProtoBuilder,
+    ProtoContext,
 };
 use elara::gc::GcAllocator;
 use elara::value::{
@@ -12,7 +13,7 @@ use elara::value::{
 };
 use elara::vm::{RaisedError, Vm};
 
-use super::support::{build_proto, cleanup_vm_objects, intern, string_constant};
+use super::support::{build_proto, cleanup_vm_objects, intern, span, string_constant};
 
 fn native_value(_vm: &mut Vm<'_>, _args: &[Value], data: usize) -> Result<Value, RaisedError> {
     Ok(Value::from_i48(data as i64))
@@ -50,7 +51,7 @@ pub fn vm_fused_branches_and_inline_caches_produce_correct_results_on_mutation()
         intern(&mut context, b"m")
     };
 
-    let (fused_proto, table_ic_proto, field_ic_proto, method_ic_proto) = {
+    let (fused_proto, rk_proto, dispatch_proto, table_ic_proto, field_ic_proto, method_ic_proto) = {
         let mut context = ProtoContext::new(&mut alloc, &mut all_objects, &mut pool, 0);
 
         let fused_proto = build_proto(
@@ -91,6 +92,43 @@ pub fn vm_fused_branches_and_inline_caches_produce_correct_results_on_mutation()
                 builder.emit(Instruction::make_asbx(OP_LOADI, 31, 99), 1);
                 builder.emit(Instruction::make_abc(OP_NEWTUPLE, 32, 20, 12), 1);
                 builder.emit(Instruction::make_abc(OP_RETURN, 32, 1, 0), 1);
+            },
+            &mut context,
+        );
+
+        let rk_proto = build_proto(
+            "rk_fused",
+            |builder, context| {
+                builder.max_stack_size = 3;
+                assert_eq!(
+                    builder
+                        .add_constant_value(context, ConstValue::Int(5), span())
+                        .expect("int constant"),
+                    0
+                );
+                builder.emit(Instruction::make_asbx(OP_LOADI, 0, 5), 1);
+                emit_conditional_result(builder, Instruction::make_abc(OP_EQ, 0, 0, 0x80), 1);
+                builder.emit(Instruction::make_abc(OP_RETURN, 1, 1, 0), 1);
+            },
+            &mut context,
+        );
+
+        let dispatch_proto = build_proto(
+            "dispatch",
+            |builder, _| {
+                builder.max_stack_size = 5;
+                let instructions = [
+                    Instruction::make_abc(OP_NEWARRAY, 0, 0, 0),
+                    Instruction::make_asbx(OP_LOADI, 1, 7),
+                    Instruction::make_abc(OP_SETLIST, 0, 1, 1),
+                    Instruction::make_asbx(OP_LOADI, 2, 7),
+                    Instruction::make_abc(OP_IN, 3, 2, 0),
+                    Instruction::make_abc(OP_NOP, 0, 0, 0),
+                    Instruction::make_abc(OP_RETURN, 3, 1, 0),
+                ];
+                for instruction in instructions {
+                    builder.emit(instruction, 1);
+                }
             },
             &mut context,
         );
@@ -152,7 +190,14 @@ pub fn vm_fused_branches_and_inline_caches_produce_correct_results_on_mutation()
             &mut context,
         );
 
-        (fused_proto, table_ic_proto, field_ic_proto, method_ic_proto)
+        (
+            fused_proto,
+            rk_proto,
+            dispatch_proto,
+            table_ic_proto,
+            field_ic_proto,
+            method_ic_proto,
+        )
     };
 
     {
@@ -175,6 +220,19 @@ pub fn vm_fused_branches_and_inline_caches_produce_correct_results_on_mutation()
                 Value::from_i48(33),
                 Value::from_i48(1),
             ]
+        );
+
+        let rk_fused = vm.new_closure(rk_proto).expect("rk fused closure");
+        assert_eq!(
+            vm.execute(rk_fused, &[]).expect("RK fused branch"),
+            Value::from_i48(1)
+        );
+
+        let dispatch = vm.new_closure(dispatch_proto).expect("dispatch closure");
+        assert_eq!(
+            vm.execute(dispatch, &[])
+                .expect("OP_IN and OP_NOP dispatch"),
+            Value::TRUE
         );
 
         let table_ic = vm.new_closure(table_ic_proto).expect("table ic closure");

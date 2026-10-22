@@ -5,11 +5,12 @@ use crate::compiler::{
     Instruction, OP_ADD, OP_ADDI, OP_ARRAYSPREAD, OP_BAND, OP_BNOT, OP_BOR, OP_BXOR, OP_CALL,
     OP_CALL_ARR, OP_CHECKTYPE, OP_CLOSE, OP_CLOSURE, OP_COALESCE, OP_CONCAT_N, OP_DIV, OP_EQ,
     OP_EQI, OP_FORIN, OP_FORLOOP, OP_FORPREP, OP_GETFIELD, OP_GETI, OP_GETTAB, OP_GETTAG,
-    OP_GETUPVAL, OP_IMPORT, OP_ISTYPE, OP_JMP, OP_LE, OP_LEI, OP_LEN, OP_LOADBOOL, OP_LOADI,
+    OP_GETUPVAL, OP_IMPORT, OP_IN, OP_ISTYPE, OP_JMP, OP_LE, OP_LEI, OP_LEN, OP_LOADBOOL, OP_LOADI,
     OP_LOADK, OP_LOADNIL, OP_LT, OP_LTI, OP_MOD, OP_MOVE, OP_MUL, OP_NEWARRAY, OP_NEWENUM,
-    OP_NEWSTRUCT, OP_NEWTABLE, OP_NEWTUPLE, OP_NOT, OP_PCALL, OP_PCALL_ARR, OP_POW, OP_RETURN,
-    OP_SELF, OP_SETFIELD, OP_SETI, OP_SETLIST, OP_SETTAB, OP_SETUPVAL, OP_SHL, OP_SHR, OP_SUB,
-    OP_TAILCALL, OP_TAILCALL_ARR, OP_TEST, OP_TESTSET, OP_UNM, OP_VARARG, OP_YIELD, ObjProto,
+    OP_NEWSTRUCT, OP_NEWTABLE, OP_NEWTUPLE, OP_NOP, OP_NOT, OP_PCALL, OP_PCALL_ARR, OP_POW,
+    OP_RETURN, OP_SELF, OP_SETFIELD, OP_SETI, OP_SETLIST, OP_SETTAB, OP_SETUPVAL, OP_SHL, OP_SHR,
+    OP_SUB, OP_TAILCALL, OP_TAILCALL_ARR, OP_TEST, OP_TESTSET, OP_UNM, OP_VARARG, OP_YIELD,
+    ObjProto,
 };
 use crate::status::ElaraStatus;
 use crate::types::check_type;
@@ -296,7 +297,10 @@ impl<'a> Vm<'a> {
         // SAFETY: `code` points to `code_count` instructions.
         let code = unsafe { (*proto).code };
         let mut pc = 0usize;
-        while pc < code_count {
+        loop {
+            if pc >= code_count {
+                return Err(self.runtime_error("Function ended without return"));
+            }
             // SAFETY: `pc < code_count` and `code` owns that many instructions.
             let instruction = unsafe { *code.add(pc) };
             let opcode = instruction.opcode_raw();
@@ -304,6 +308,7 @@ impl<'a> Vm<'a> {
             let b = instruction.b();
             let c = instruction.c();
             match opcode {
+                OP_NOP => {}
                 OP_MOVE => {
                     let value = reg(regs, b)?;
                     set_reg(regs, a, value)?;
@@ -624,6 +629,12 @@ impl<'a> Vm<'a> {
                     let result = self.unary_value(UnaryOp::Len, value)?;
                     set_reg(regs, a, result)?;
                 }
+                OP_IN => {
+                    let element = reg(regs, b)?;
+                    let container = reg(regs, c)?;
+                    let result = self.in_value(element, container)?;
+                    set_reg(regs, a, Value::from_bool(result))?;
+                }
                 OP_CONCAT_N => {
                     let mut parts = Vec::with_capacity(c as usize);
                     for index in 0..c as usize {
@@ -895,6 +906,5 @@ impl<'a> Vm<'a> {
             }
             pc += 1;
         }
-        Err(self.runtime_error("Function ended without return"))
     }
 }
