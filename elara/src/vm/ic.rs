@@ -78,13 +78,13 @@ fn table_bucket_for_key(table: Value, key: Value) -> Option<u32> {
 }
 
 impl crate::vm::Vm<'_> {
-    pub(super) fn ic_table_get(
+    fn cached_table_bucket(
         &self,
         proto: *mut ObjProto,
         pc: usize,
         table: Value,
         key: Value,
-    ) -> Option<Value> {
+    ) -> Option<usize> {
         let slot = ic_read(proto, pc);
         if slot == 0 || !table.is_obj_type(ObjType::Table) {
             return None;
@@ -99,7 +99,22 @@ impl crate::vm::Vm<'_> {
         }
         // SAFETY: `index <= mask` and entries owns `mask + 1` entries.
         let entry: &MapEntry = unsafe { &*entries.add(index) };
-        if !key_pointer_equal(entry.key, key) || entry.value.is_nil() {
+        key_pointer_equal(entry.key, key).then_some(index)
+    }
+
+    pub(super) fn ic_table_get(
+        &self,
+        proto: *mut ObjProto,
+        pc: usize,
+        table: Value,
+        key: Value,
+    ) -> Option<Value> {
+        let index = self.cached_table_bucket(proto, pc, table, key)?;
+        // SAFETY: The value tag was verified as ObjType::Table.
+        let pointer = table.as_obj().cast::<ObjTable>();
+        // SAFETY: `index` was validated against the live table entries.
+        let entry: &MapEntry = unsafe { &*(*pointer).entries.add(index) };
+        if entry.value.is_nil() {
             return None;
         }
         Some(entry.value)
@@ -155,25 +170,7 @@ impl crate::vm::Vm<'_> {
         table: Value,
         key: Value,
     ) -> Option<usize> {
-        let slot = ic_read(proto, pc);
-        if slot == 0 || !table.is_obj_type(ObjType::Table) {
-            return None;
-        }
-        // SAFETY: The value tag was verified as ObjType::Table.
-        let pointer = table.as_obj().cast::<ObjTable>();
-        // SAFETY: The table pointer is live.
-        let (entries, mask) = unsafe { ((*pointer).entries, (*pointer).mask) };
-        let index = (slot - 1) as usize;
-        if entries.is_null() || index > mask as usize {
-            return None;
-        }
-        // SAFETY: `index <= mask` and entries owns `mask + 1` entries.
-        let entry = unsafe { &*entries.add(index) };
-        if key_pointer_equal(entry.key, key) {
-            Some(index)
-        } else {
-            None
-        }
+        self.cached_table_bucket(proto, pc, table, key)
     }
 
     pub(super) fn ic_struct_index(
