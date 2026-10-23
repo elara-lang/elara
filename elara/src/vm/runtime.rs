@@ -58,6 +58,7 @@ pub struct Vm<'a> {
     pub(super) open_upvalues: Vec<OpenUpvalue>,
     pub(super) iterators: BTreeMap<(u64, u8), IterableIterator>,
     pub(super) next_frame_id: u64,
+    pub(super) max_frame_depth: usize,
 }
 
 fn oom() -> RaisedError {
@@ -83,7 +84,18 @@ impl<'a> Vm<'a> {
             open_upvalues: Vec::new(),
             iterators: BTreeMap::new(),
             next_frame_id: 0,
+            max_frame_depth: 0,
         }
+    }
+
+    #[must_use]
+    pub fn frame_depth(&self) -> usize {
+        self.frames.len()
+    }
+
+    #[must_use]
+    pub fn max_frame_depth(&self) -> usize {
+        self.max_frame_depth
     }
 
     pub fn module_cache_mut(&mut self) -> &mut ModuleCache {

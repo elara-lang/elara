@@ -26,6 +26,11 @@ use super::{RaisedError, is_catchable_status};
 
 const REGISTER_ERROR: &str = "Register out of bounds";
 
+enum RunOutcome {
+    Return(Value),
+    TailCall { callee: Value, args: Vec<Value> },
+}
+
 fn reg(regs: &[Value], index: u8) -> Result<Value, RaisedError> {
     regs.get(index as usize)
         .copied()
@@ -212,55 +217,72 @@ impl<'a> Vm<'a> {
         closure: *mut ObjClosure,
         args: &[Value],
     ) -> Result<Value, RaisedError> {
-        // SAFETY: `closure` is a live ObjClosure from a Value or OP_CLOSURE.
-        let proto = unsafe { (*closure).proto };
-        if proto.is_null() {
-            return Err(self.runtime_error("Closure has no prototype"));
-        }
-        // SAFETY: `proto` is a live ObjProto.
-        let num_params = unsafe { (*proto).num_params as usize };
-        let variadic = unsafe { (*proto).is_vararg != 0 };
-        if variadic {
-            if args.len() < num_params {
-                return Err(self.runtime_error(format!(
-                    "Wrong number of arguments: expected at least {num_params}, got {}",
-                    args.len()
-                )));
-            }
-        } else if args.len() != num_params {
-            return Err(self.runtime_error(format!(
-                "Wrong number of arguments: expected {num_params}, got {}",
-                args.len()
-            )));
-        }
-        // SAFETY: `proto.max_stack_size` is the frame's allocated register count.
-        let max_stack = unsafe { (*proto).max_stack_size as usize }
-            .max(num_params + 1)
-            .max(1);
-        let mut regs = vec![Value::NIL; max_stack];
-        for (index, value) in args.iter().take(num_params).enumerate() {
-            regs[index] = *value;
-        }
-        let varargs = if variadic {
-            args[num_params..].to_vec()
-        } else {
-            Vec::new()
-        };
         let frame_id = self.next_frame_id;
         self.next_frame_id += 1;
         let frame_open_top = self.open_top;
-        self.frames.push(ActiveFrame {
-            id: frame_id,
-            regs: regs.as_mut_ptr(),
-            reg_count: regs.len(),
-            closure,
-            open_top: frame_open_top,
-        });
         self.open_top = 0;
-        let outcome = self.run_loop(proto, closure, frame_id, &mut regs, &varargs);
-        self.close_frame_upvalues(frame_id);
-        self.iterators.retain(|(frame, _), _| *frame != frame_id);
-        self.frames.pop();
+        let mut current_closure = closure;
+        let mut current_args = args.to_vec();
+        let outcome = loop {
+            // SAFETY: `current_closure` is a live ObjClosure from a Value.
+            let proto = unsafe { (*current_closure).proto };
+            if proto.is_null() {
+                break Err(self.runtime_error("Closure has no prototype"));
+            }
+            // SAFETY: `proto` is a live ObjProto.
+            let num_params = unsafe { (*proto).num_params as usize };
+            let variadic = unsafe { (*proto).is_vararg != 0 };
+            if variadic {
+                if current_args.len() < num_params {
+                    break Err(self.runtime_error(format!(
+                        "Wrong number of arguments: expected at least {num_params}, got {}",
+                        current_args.len()
+                    )));
+                }
+            } else if current_args.len() != num_params {
+                break Err(self.runtime_error(format!(
+                    "Wrong number of arguments: expected {num_params}, got {}",
+                    current_args.len()
+                )));
+            }
+            // SAFETY: `proto.max_stack_size` is the frame's allocated register count.
+            let max_stack = unsafe { (*proto).max_stack_size as usize }
+                .max(num_params + 1)
+                .max(1);
+            let mut regs = vec![Value::NIL; max_stack];
+            for (index, value) in current_args.iter().take(num_params).enumerate() {
+                regs[index] = *value;
+            }
+            let varargs = if variadic {
+                current_args[num_params..].to_vec()
+            } else {
+                Vec::new()
+            };
+            self.frames.push(ActiveFrame {
+                id: frame_id,
+                regs: regs.as_mut_ptr(),
+                reg_count: regs.len(),
+                closure: current_closure,
+                open_top: frame_open_top,
+            });
+            self.max_frame_depth = self.max_frame_depth.max(self.frames.len());
+            let result = self.run_loop(proto, current_closure, frame_id, &mut regs, &varargs);
+            self.close_frame_upvalues(frame_id);
+            self.iterators.retain(|(frame, _), _| *frame != frame_id);
+            self.frames.pop();
+            match result {
+                Ok(RunOutcome::Return(value)) => break Ok(value),
+                Err(error) => break Err(error),
+                Ok(RunOutcome::TailCall { callee, args }) => {
+                    if callee.obj_type() == Some(ObjType::Closure) {
+                        current_closure = callee.as_obj().cast::<ObjClosure>();
+                        current_args = args;
+                        continue;
+                    }
+                    break self.call_value(callee, &args);
+                }
+            }
+        };
         self.open_top = frame_open_top;
         outcome
     }
@@ -291,7 +313,7 @@ impl<'a> Vm<'a> {
         frame_id: u64,
         regs: &mut [Value],
         varargs: &[Value],
-    ) -> Result<Value, RaisedError> {
+    ) -> Result<RunOutcome, RaisedError> {
         // SAFETY: `proto` is a live prototype with `code_count` instructions.
         let code_count = unsafe { (*proto).code_count as usize };
         // SAFETY: `code` points to `code_count` instructions.
@@ -725,9 +747,7 @@ impl<'a> Vm<'a> {
                             }
                         }
                         OP_TAILCALL => {
-                            self.close_frame_upvalues(frame_id);
-                            let result = self.call_value(callee, &args)?;
-                            return Ok(result);
+                            return Ok(RunOutcome::TailCall { callee, args });
                         }
                         OP_PCALL => {
                             let result = self.protected_call_value(callee, &args)?;
@@ -748,9 +768,7 @@ impl<'a> Vm<'a> {
                             }
                         }
                         OP_TAILCALL_ARR => {
-                            self.close_frame_upvalues(frame_id);
-                            let result = self.call_value(callee, &args)?;
-                            return Ok(result);
+                            return Ok(RunOutcome::TailCall { callee, args });
                         }
                         OP_PCALL_ARR => {
                             let result = self.protected_call_value(callee, &args)?;
@@ -773,7 +791,7 @@ impl<'a> Vm<'a> {
                 }
                 OP_RETURN => {
                     let value = if b != 0 { reg(regs, a)? } else { Value::NIL };
-                    return Ok(value);
+                    return Ok(RunOutcome::Return(value));
                 }
                 OP_GETTAG => {
                     let value = reg(regs, b)?;
