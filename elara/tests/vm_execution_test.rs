@@ -29,3 +29,8 @@ fn vm_stack_growth_rebases_frames_and_open_upvalues() {
 fn vm_tail_calls_reuse_frames_and_pcall_wraps_true_and_false_tuples() {
     vm_cases::tailcall::vm_tail_calls_reuse_frames_and_pcall_wraps_true_and_false_tuples();
 }
+
+#[test]
+fn vm_struct_enum_field_method_and_type_checking_errors_match_spec() {
+    vm_cases::operators::vm_struct_enum_field_method_and_type_checking_errors_match_spec();
+}
