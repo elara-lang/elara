@@ -534,7 +534,7 @@ impl<'a> Vm<'a> {
                         || object.is_obj_type(ObjType::Enum)
                     {
                         if self
-                            .ic_struct_write(proto, pc, object, &key, value)
+                            .ic_struct_write(proto, pc, object, &key, value)?
                             .is_none()
                         {
                             self.set_field(object, &key, value)?;

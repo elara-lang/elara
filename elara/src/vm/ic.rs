@@ -258,22 +258,49 @@ impl crate::vm::Vm<'_> {
         object: Value,
         key: &[u8],
         value: Value,
-    ) -> Option<()> {
-        let index = self.ic_struct_index(proto, pc, object, key)?;
+    ) -> Result<Option<()>, crate::vm::RaisedError> {
+        let Some(index) = self.ic_struct_index(proto, pc, object, key) else {
+            return Ok(None);
+        };
         if object.is_obj_type(ObjType::Struct) {
             // SAFETY: The value tag was verified as ObjType::Struct and index
             // was validated against its descriptor field count.
             let instance = unsafe { &mut *object.as_obj().cast::<ObjStruct>() };
-            instance.fields_mut().get_mut(index)?;
+            if instance.ty.is_null() {
+                return Ok(None);
+            }
+            // SAFETY: The descriptor pointer is live and index < field_count.
+            let field_type = unsafe { (*(*instance.ty).fields.add(index)).ty };
+            if let Err(message) = super::type_ops::validate_field_type(value, field_type) {
+                return Err(crate::vm::RaisedError::runtime(message, Value::NIL));
+            }
+            if instance.fields_mut().get_mut(index).is_none() {
+                return Ok(None);
+            }
             instance.fields_mut()[index] = value;
         } else {
             // SAFETY: The value tag was verified as ObjType::Enum and index
             // was validated against the active variant's field count.
             let instance = unsafe { &mut *object.as_obj().cast::<ObjEnum>() };
-            instance.fields_mut().get_mut(index)?;
+            if instance.ty.is_null() {
+                return Ok(None);
+            }
+            // SAFETY: The descriptor pointer is live and index is within the
+            // active variant's field array.
+            let field_type = unsafe {
+                let descriptor = &*instance.ty;
+                let variant = &*descriptor.variants.add(instance.variant as usize);
+                (*variant.fields.add(index)).ty
+            };
+            if let Err(message) = super::type_ops::validate_field_type(value, field_type) {
+                return Err(crate::vm::RaisedError::runtime(message, Value::NIL));
+            }
+            if instance.fields_mut().get_mut(index).is_none() {
+                return Ok(None);
+            }
             instance.fields_mut()[index] = value;
         }
-        Some(())
+        Ok(Some(()))
     }
 
     pub(super) fn ic_struct_update(
