@@ -19,6 +19,7 @@ use crate::value::{
     ObjType, Value, array_set,
 };
 
+use super::fiber::ELARA_MAX_CALL_DEPTH;
 use super::loops::LoopStep;
 use super::runtime::{ActiveFrame, ObjClosure, ObjNativeFn, Vm};
 use super::type_ops::{type_mismatch_message, type_ref_from_value};
@@ -224,6 +225,9 @@ impl<'a> Vm<'a> {
         let mut current_closure = closure;
         let mut current_args = args.to_vec();
         let outcome = loop {
+            if self.frames.len() >= ELARA_MAX_CALL_DEPTH {
+                break Err(self.runtime_error("Fiber stack overflow"));
+            }
             // SAFETY: `current_closure` is a live ObjClosure from a Value.
             let proto = unsafe { (*current_closure).proto };
             if proto.is_null() {
@@ -736,6 +740,7 @@ impl<'a> Vm<'a> {
                     }
                 }
                 OP_CALL | OP_TAILCALL | OP_PCALL => {
+                    self.charge_gas(1)?;
                     let callee = reg(regs, a)?;
                     let open_top = self.frames.last().map(|frame| frame.open_top).unwrap_or(0);
                     let args = resolve_call_args(regs, a, b, open_top)?;
@@ -757,6 +762,7 @@ impl<'a> Vm<'a> {
                     }
                 }
                 OP_CALL_ARR | OP_TAILCALL_ARR | OP_PCALL_ARR => {
+                    self.charge_gas(1)?;
                     let callee = reg(regs, a)?;
                     let args_array = reg(regs, b)?;
                     let args = array_values(args_array)?;
@@ -831,6 +837,7 @@ impl<'a> Vm<'a> {
                     }
                 }
                 OP_FORLOOP => {
+                    self.charge_gas(1)?;
                     if let LoopStep::Jump(target) =
                         self.for_loop(regs, a, instruction.sbx(), pc, code_count)?
                     {
@@ -839,6 +846,7 @@ impl<'a> Vm<'a> {
                     }
                 }
                 OP_FORIN => {
+                    self.charge_gas(1)?;
                     if let LoopStep::Jump(target) =
                         self.for_in(frame_id, regs, a, instruction.sbx(), pc, code_count)?
                     {
@@ -909,6 +917,9 @@ impl<'a> Vm<'a> {
                     continue;
                 }
                 OP_JMP => {
+                    if instruction.sj() <= 0 {
+                        self.charge_gas(1)?;
+                    }
                     let target = pc as i64 + 1 + i64::from(instruction.sj());
                     if target < 0 || target >= code_count as i64 {
                         return Err(self.runtime_error("Jump target out of bounds"));

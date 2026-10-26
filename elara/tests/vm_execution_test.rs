@@ -34,3 +34,13 @@ fn vm_tail_calls_reuse_frames_and_pcall_wraps_true_and_false_tuples() {
 fn vm_struct_enum_field_method_and_type_checking_errors_match_spec() {
     vm_cases::operators::vm_struct_enum_field_method_and_type_checking_errors_match_spec();
 }
+
+#[test]
+fn vm_gas_accounting_halts_on_backward_jumps_loops_and_calls() {
+    vm_cases::gas::vm_gas_accounting_halts_on_backward_jumps_loops_and_calls();
+}
+
+#[test]
+fn gas_exhaustion_bypasses_pcall_and_skips_defer_hooks() {
+    vm_cases::gas::gas_exhaustion_bypasses_pcall_and_skips_defer_hooks();
+}
