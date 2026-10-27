@@ -2,13 +2,13 @@ mod runtime;
 
 use core::fmt;
 use core::mem::size_of;
-use core::ptr::NonNull;
+use core::ptr::{NonNull, null_mut};
 
 pub use runtime::{
     FiberContext, FiberInvoker, FiberResume, FiberRuntime, FiberStep, FiberStepInvoker,
 };
 
-use crate::compiler::Instruction;
+use crate::compiler::{Instruction, ObjProto};
 use crate::gc::GcAllocator;
 use crate::status::ElaraStatus;
 use crate::value::{GcHeader, ObjType, Value};
@@ -487,6 +487,102 @@ impl ObjFiber {
             current = next;
         }
         self.open_upvalues = core::ptr::null_mut();
+    }
+
+    pub fn capture_upvalue(
+        &mut self,
+        stack_idx: u32,
+        alloc: &mut GcAllocator,
+        all_objects: &mut *mut GcHeader,
+        gc_color: u8,
+    ) -> Result<*mut ObjUpvalue, FiberError> {
+        if stack_idx >= self.stack_capacity || self.stack.is_null() {
+            return Err(FiberError::runtime("Upvalue stack index out of bounds"));
+        }
+        let mut previous: *mut ObjUpvalue = null_mut();
+        let mut current = self.open_upvalues;
+        while !current.is_null() {
+            // SAFETY: Every node in `open_upvalues` is a live ObjUpvalue.
+            let current_idx = unsafe { (*current).stack_idx };
+            if current_idx <= stack_idx {
+                break;
+            }
+            previous = current;
+            // SAFETY: `current` is a live ObjUpvalue node.
+            current = unsafe { (*current).next_open };
+        }
+        if !current.is_null() && unsafe { (*current).stack_idx } == stack_idx {
+            return Ok(current);
+        }
+        let Some(raw) = alloc.alloc_bytes(size_of::<ObjUpvalue>()) else {
+            return Err(FiberError::oom());
+        };
+        let pointer = raw.as_ptr().cast::<ObjUpvalue>();
+        // SAFETY: `raw` is an aligned allocation of `size_of::<ObjUpvalue>()`.
+        unsafe {
+            pointer.write(ObjUpvalue {
+                header: GcHeader::new(ObjType::Upvalue, gc_color),
+                location: self.stack.add(stack_idx as usize),
+                closed: Value::NIL,
+                next_open: current,
+                stack_idx,
+                reserved: 0,
+            });
+            (*pointer).header.next = *all_objects;
+            *all_objects = pointer.cast::<GcHeader>();
+            if previous.is_null() {
+                self.open_upvalues = pointer;
+            } else {
+                (*previous).next_open = pointer;
+            }
+        }
+        Ok(pointer)
+    }
+
+    /// # Safety
+    /// `proto` must be a live prototype; `parent` must be null or point to a
+    /// live closure with enough upvalues for inherited descriptors.
+    #[allow(clippy::too_many_arguments)]
+    pub unsafe fn capture_closure(
+        &mut self,
+        proto: *mut ObjProto,
+        parent: *mut ObjClosure,
+        frame_base_idx: u32,
+        alloc: &mut GcAllocator,
+        all_objects: &mut *mut GcHeader,
+        gc_color: u8,
+    ) -> Result<*mut ObjClosure, FiberError> {
+        // SAFETY: Callers pass a live ObjProto pointer.
+        let count = unsafe { (*proto).upvalue_count as usize };
+        // SAFETY: `proto` is a live ObjProto supplied by the caller.
+        let Some(closure) = (unsafe { ObjClosure::allocate(alloc, all_objects, gc_color, proto) })
+        else {
+            return Err(FiberError::oom());
+        };
+        for index in 0..count {
+            // SAFETY: `index < upvalue_count`.
+            let descriptor = unsafe { *(*proto).upvalues.add(index) };
+            let upvalue = if descriptor.is_local != 0 {
+                let target_idx = frame_base_idx
+                    .checked_add(u32::from(descriptor.index))
+                    .ok_or_else(FiberError::overflow)?;
+                self.capture_upvalue(target_idx, alloc, all_objects, gc_color)?
+            } else {
+                if parent.is_null() {
+                    return Err(FiberError::runtime("Parent closure is null"));
+                }
+                // SAFETY: `parent` is a live ObjClosure.
+                let parent_count = unsafe { (*parent).upvalue_count };
+                if descriptor.index >= parent_count {
+                    return Err(FiberError::runtime("Parent upvalue index out of bounds"));
+                }
+                // SAFETY: `upvalues` owns `parent_count` pointers.
+                unsafe { *(*parent).upvalues.add(descriptor.index as usize) }
+            };
+            // SAFETY: `closure` owns `count` upvalue pointer slots.
+            unsafe { *(*closure).upvalues.add(index) = upvalue };
+        }
+        Ok(closure)
     }
 
     fn rebase_upvalues(&mut self, new_stack: *mut Value) {

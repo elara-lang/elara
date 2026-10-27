@@ -32,6 +32,56 @@ pub struct ObjClosure {
     pub upvalues: *mut *mut ObjUpvalue,
 }
 
+impl ObjClosure {
+    /// # Safety
+    /// `proto` must point to a live `ObjProto`.
+    pub unsafe fn allocate(
+        alloc: &mut GcAllocator,
+        all_objects: &mut *mut GcHeader,
+        gc_color: u8,
+        proto: *mut ObjProto,
+    ) -> Option<*mut Self> {
+        // SAFETY: All callers pass a live ObjProto pointer.
+        let count = unsafe { (*proto).upvalue_count as usize };
+        let mut upvalues = null_mut();
+        if count > 0 {
+            let bytes = count.checked_mul(size_of::<*mut ObjUpvalue>())?;
+            let raw = alloc.alloc_bytes(bytes)?;
+            let pointers = raw.as_ptr().cast::<*mut ObjUpvalue>();
+            // SAFETY: `pointers` owns `count` slots for upvalue pointers.
+            unsafe {
+                for index in 0..count {
+                    pointers.add(index).write(null_mut());
+                }
+            }
+            upvalues = pointers;
+        }
+        let Some(raw) = alloc.alloc_bytes(size_of::<Self>()) else {
+            if !upvalues.is_null() {
+                // SAFETY: `upvalues` was allocated with `count` pointer slots.
+                unsafe {
+                    alloc.free_bytes(upvalues.cast::<u8>(), count * size_of::<*mut ObjUpvalue>());
+                }
+            }
+            return None;
+        };
+        let pointer = raw.as_ptr().cast::<Self>();
+        // SAFETY: `raw` is an aligned allocation of `size_of::<Self>()`.
+        unsafe {
+            pointer.write(Self {
+                header: GcHeader::new(ObjType::Closure, gc_color),
+                proto,
+                upvalue_count: count as u8,
+                reserved: [0; 7],
+                upvalues,
+            });
+            (*pointer).header.next = *all_objects;
+            *all_objects = pointer.cast::<GcHeader>();
+            Some(pointer)
+        }
+    }
+}
+
 pub(super) struct OpenUpvalue {
     pub frame_id: u64,
     pub register: u8,
@@ -262,40 +312,16 @@ impl<'a> Vm<'a> {
         &mut self,
         proto: *mut ObjProto,
     ) -> Result<*mut ObjClosure, RaisedError> {
-        // SAFETY: All callers pass a live ObjProto pointer from a child slot.
-        let count = unsafe { (*proto).upvalue_count as usize };
-        let mut upvalues = null_mut();
-        if count > 0 {
-            let bytes = count
-                .checked_mul(size_of::<*mut ObjUpvalue>())
-                .ok_or_else(oom)?;
-            let raw = self.alloc.alloc_bytes(bytes).ok_or_else(oom)?;
-            let pointers = raw.as_ptr().cast::<*mut ObjUpvalue>();
-            // SAFETY: `pointers` owns `count` slots for upvalue pointers.
-            unsafe {
-                for index in 0..count {
-                    pointers.add(index).write(null_mut());
-                }
-            }
-            upvalues = pointers;
-        }
-        let raw = self
-            .alloc
-            .alloc_bytes(size_of::<ObjClosure>())
-            .ok_or_else(oom)?;
-        let pointer = raw.as_ptr().cast::<ObjClosure>();
-        // SAFETY: `raw` is an aligned allocation of `size_of::<ObjClosure>()`.
+        // SAFETY: `proto` is a live ObjProto supplied by the caller.
         unsafe {
-            pointer.write(ObjClosure {
-                header: GcHeader::new(ObjType::Closure, self.gc_color),
+            ObjClosure::allocate(
+                &mut *self.alloc,
+                &mut *self.all_objects,
+                self.gc_color,
                 proto,
-                upvalue_count: count as u8,
-                reserved: [0; 7],
-                upvalues,
-            });
+            )
         }
-        self.link_header(pointer.cast::<GcHeader>());
-        Ok(pointer)
+        .ok_or_else(oom)
     }
 
     pub(super) fn capture_upvalue(

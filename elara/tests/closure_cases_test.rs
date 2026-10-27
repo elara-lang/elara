@@ -36,3 +36,8 @@ fn tuples_group_and_destructure_with_correct_arities() {
 fn tail_calls_reuse_frames_and_are_disabled_when_a_defer_exists_in_the_function() {
     closure_cases::tailcall::tail_calls_reuse_frames_and_are_disabled_when_a_defer_exists_in_the_function();
 }
+
+#[test]
+fn two_closures_capturing_same_local_share_mutations_before_and_after_return() {
+    closure_cases::upvalues::two_closures_capturing_same_local_share_mutations_before_and_after_return();
+}
