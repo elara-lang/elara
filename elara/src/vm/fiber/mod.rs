@@ -466,27 +466,27 @@ impl ObjFiber {
         false
     }
 
-    pub fn close_upvalues(&mut self) {
-        let mut current = self.open_upvalues;
-        while !current.is_null() {
-            // SAFETY: Every node in `open_upvalues` is a live ObjUpvalue
-            // linked by `next_open`.
-            let next = unsafe { (*current).next_open };
-            let stack_idx = unsafe { (*current).stack_idx };
-            if stack_idx != ObjUpvalue::CLOSED_STACK_IDX {
-                // SAFETY: An open upvalue's `location` points into this
-                // fiber's live stack slot at `stack_idx`.
-                unsafe {
-                    let upvalue = &mut *current;
-                    upvalue.closed = *upvalue.location;
-                    upvalue.location = &raw mut upvalue.closed;
-                    upvalue.stack_idx = ObjUpvalue::CLOSED_STACK_IDX;
-                    upvalue.next_open = core::ptr::null_mut();
-                }
+    pub fn close_upvalues_from(&mut self, min_stack_idx: u32) {
+        while !self.open_upvalues.is_null()
+            && unsafe { (*self.open_upvalues).stack_idx } >= min_stack_idx
+        {
+            let upval = self.open_upvalues;
+            // SAFETY: `upval` is the live head of the sorted open list, and its
+            // `location` points into this fiber's live stack slot.
+            unsafe {
+                let upvalue = &mut *upval;
+                self.open_upvalues = upvalue.next_open;
+                let value = *upvalue.location;
+                upvalue.closed = value;
+                upvalue.location = &raw mut upvalue.closed;
+                upvalue.next_open = core::ptr::null_mut();
+                upvalue.stack_idx = ObjUpvalue::CLOSED_STACK_IDX;
             }
-            current = next;
         }
-        self.open_upvalues = core::ptr::null_mut();
+    }
+
+    pub fn close_upvalues(&mut self) {
+        self.close_upvalues_from(0);
     }
 
     pub fn capture_upvalue(
