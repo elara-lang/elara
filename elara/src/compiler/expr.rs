@@ -16,6 +16,7 @@ impl Compiler {
                         expr.span,
                     ));
                 }
+                self.record_capture("self");
                 Ok(())
             }
             ExprKind::Ident(name) => {
@@ -180,6 +181,18 @@ impl Compiler {
                         register: symbol.register,
                     },
                     SymbolKind::Function | SymbolKind::Prelude => CompiledExprKind::Other,
+                }
+            }
+            ExprKind::SelfExpr => {
+                if self.current_method.is_none() {
+                    return Err(CompileError::syntax(
+                        "self is only valid inside a method",
+                        expr.span,
+                    ));
+                }
+                CompiledExprKind::Local {
+                    name: "self".to_string(),
+                    register: Some(0),
                 }
             }
             ExprKind::Call { .. } => CompiledExprKind::Call,

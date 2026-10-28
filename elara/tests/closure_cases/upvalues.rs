@@ -33,7 +33,7 @@ fn empty_proto(upvalues: &[UpvalDesc]) -> ObjProto {
     }
 }
 
-fn cleanup(alloc: &mut GcAllocator, all_objects: *mut GcHeader) {
+pub(super) fn cleanup(alloc: &mut GcAllocator, all_objects: *mut GcHeader) {
     // SAFETY: Every object on `all_objects` was allocated through `alloc` by
     // the fiber/closure/upvalue constructors and owns initialized buffers.
     unsafe {
