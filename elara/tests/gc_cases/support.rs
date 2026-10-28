@@ -5,6 +5,7 @@ use elara::value::{
     GcHeader, InternPool, MapEntry, ObjArray, ObjBoxedI64, ObjString, ObjTable, ObjTuple, ObjType,
     Value,
 };
+use elara::vm::{CallFrame, ObjClosure, ObjFiber, ObjUpvalue};
 
 pub(super) fn long_string(
     pool: &mut InternPool,
@@ -82,6 +83,35 @@ pub(super) fn cleanup_objects(
                 }
                 ObjType::BoxedI64 => {
                     alloc.free_bytes(current.cast::<u8>(), size_of::<ObjBoxedI64>());
+                }
+                ObjType::Fiber => {
+                    let fiber = current.cast::<ObjFiber>();
+                    if !(*fiber).stack.is_null() {
+                        alloc.free_bytes(
+                            (*fiber).stack.cast::<u8>(),
+                            (*fiber).stack_capacity as usize * size_of::<Value>(),
+                        );
+                    }
+                    if !(*fiber).frames.is_null() {
+                        alloc.free_bytes(
+                            (*fiber).frames.cast::<u8>(),
+                            (*fiber).frame_capacity as usize * size_of::<CallFrame>(),
+                        );
+                    }
+                    alloc.free_bytes(current.cast::<u8>(), size_of::<ObjFiber>());
+                }
+                ObjType::Closure => {
+                    let closure = current.cast::<ObjClosure>();
+                    if !(*closure).upvalues.is_null() {
+                        alloc.free_bytes(
+                            (*closure).upvalues.cast::<u8>(),
+                            (*closure).upvalue_count as usize * size_of::<*mut ObjUpvalue>(),
+                        );
+                    }
+                    alloc.free_bytes(current.cast::<u8>(), size_of::<ObjClosure>());
+                }
+                ObjType::Upvalue => {
+                    alloc.free_bytes(current.cast::<u8>(), size_of::<ObjUpvalue>());
                 }
                 _ => {}
             }

@@ -4,7 +4,7 @@ use crate::value::{
     FieldDesc, GcHeader, MapEntry, ObjArray, ObjBoxedI64, ObjEnum, ObjEnumType, ObjString,
     ObjStruct, ObjStructType, ObjTable, ObjTuple, ObjType, Value, VariantDesc,
 };
-use crate::vm::{CallFrame, ObjFiber, ObjUpvalue};
+use crate::vm::{CallFrame, ObjClosure, ObjFiber, ObjUpvalue};
 
 use super::GcContext;
 
@@ -21,6 +21,7 @@ pub(super) fn is_sweepable(object_type: ObjType) -> bool {
             | ObjType::Struct
             | ObjType::Enum
             | ObjType::Fiber
+            | ObjType::Closure
             | ObjType::Upvalue
     )
 }
@@ -132,6 +133,18 @@ pub(super) fn free_object(context: &mut GcContext<'_>, header: *mut GcHeader) {
                 context
                     .alloc
                     .free_bytes(header.cast::<u8>(), size_of::<ObjFiber>());
+            }
+            ObjType::Closure => {
+                let closure = &*header.cast::<ObjClosure>();
+                if !closure.upvalues.is_null() {
+                    let bytes = closure.upvalue_count as usize * size_of::<*mut ObjUpvalue>();
+                    context
+                        .alloc
+                        .free_bytes(closure.upvalues.cast::<u8>(), bytes);
+                }
+                context
+                    .alloc
+                    .free_bytes(header.cast::<u8>(), size_of::<ObjClosure>());
             }
             ObjType::Upvalue => {
                 context

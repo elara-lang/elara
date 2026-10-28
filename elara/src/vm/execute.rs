@@ -12,6 +12,7 @@ use crate::compiler::{
     OP_SUB, OP_TAILCALL, OP_TAILCALL_ARR, OP_TEST, OP_TESTSET, OP_UNM, OP_VARARG, OP_YIELD,
     ObjProto,
 };
+use crate::gc::gc_barrier_forward;
 use crate::status::ElaraStatus;
 use crate::types::check_type;
 use crate::value::{
@@ -387,6 +388,10 @@ impl<'a> Vm<'a> {
                     }
                     // SAFETY: The upvalue is live and its location is writable.
                     unsafe { *(*upvalue).location = value };
+                    // SAFETY: `upvalue` is a live cell.
+                    unsafe {
+                        gc_barrier_forward(upvalue.cast::<GcHeader>(), value);
+                    }
                 }
                 OP_CLOSE => {
                     self.close_upvalues_from(frame_id, a);

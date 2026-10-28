@@ -3,9 +3,10 @@ use core::mem::size_of;
 use core::ptr::NonNull;
 use std::time::Instant;
 
-use crate::gc::GcAllocator;
+use crate::gc::{GC_BLACK, GcAllocator};
 use crate::status::ElaraStatus;
 use crate::value::{GcHeader, InternPool, ObjBoxedI64, Value, val_from_i64};
+use crate::vm::ObjUpvalue;
 
 mod collector;
 mod mark;
@@ -80,6 +81,31 @@ impl<'a> GcContext<'a> {
             gray: Vec::new(),
             sweep_current: core::ptr::null_mut(),
             sweep_prev: core::ptr::null_mut(),
+        }
+    }
+
+    /// # Safety
+    /// `parent` must be null or point to a live GC object.
+    pub unsafe fn barrier_forward(&mut self, parent: *mut GcHeader, child: Value) {
+        if parent.is_null() {
+            return;
+        }
+        // SAFETY: `parent` is a live GC object when non-null.
+        if unsafe { (*parent).gc_color } != GC_BLACK {
+            return;
+        }
+        mark::mark_value(child, &mut self.gray);
+    }
+
+    /// # Safety
+    /// `upvalue` must be null or point to a live upvalue cell.
+    pub unsafe fn barrier_forward_upvalue(&mut self, upvalue: *mut ObjUpvalue, value: Value) {
+        if upvalue.is_null() {
+            return;
+        }
+        // SAFETY: `upvalue` is a live upvalue cell.
+        unsafe {
+            self.barrier_forward(upvalue.cast::<GcHeader>(), value);
         }
     }
 

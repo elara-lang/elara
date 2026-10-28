@@ -14,3 +14,8 @@ fn gc_step_respects_budget_and_reports_cycle_in_progress() {
 fn gc_set_pause_budget_validates_positive_values() {
     gc_cases::budget::gc_set_pause_budget_validates_positive_values();
 }
+
+#[test]
+fn gc_marks_open_and_closed_upvalues_and_their_values() {
+    gc_cases::mark::gc_marks_open_and_closed_upvalues_and_their_values();
+}
