@@ -131,6 +131,15 @@ pub(super) fn mark_children(header: *mut GcHeader, gray: &mut Vec<*mut GcHeader>
                         mark_value(*fiber.stack.add(index), gray);
                     }
                 }
+                if !fiber.frames.is_null() {
+                    let frame_count = fiber.frame_count.min(fiber.frame_capacity) as usize;
+                    for index in 0..frame_count {
+                        let frame = &*fiber.frames.add(index);
+                        if !frame.closure.is_null() {
+                            mark_header(frame.closure.cast::<GcHeader>(), gray);
+                        }
+                    }
+                }
                 let mut open = fiber.open_upvalues;
                 while !open.is_null() {
                     mark_header(open.cast::<GcHeader>(), gray);

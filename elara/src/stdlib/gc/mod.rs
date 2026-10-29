@@ -50,12 +50,20 @@ impl fmt::Display for GcError {
 
 impl std::error::Error for GcError {}
 
+pub type GcState<'a> = GcContext<'a>;
+
 pub struct GcContext<'a> {
     pub alloc: &'a mut GcAllocator,
     pub all_objects: &'a mut *mut GcHeader,
     pub pool: &'a mut InternPool,
     pub gc_color: u8,
     pub roots: Vec<Value>,
+    pub fiber_roots: Vec<Value>,
+    pub module_roots: Vec<Value>,
+    pub error_roots: Vec<Value>,
+    pub type_roots: Vec<Value>,
+    pub compiler_roots: Vec<Value>,
+    pub host_roots: Vec<Value>,
     pub phase: GcPhase,
     pub pause_budget_us: u32,
     pub(super) gray: Vec<*mut GcHeader>,
@@ -76,6 +84,12 @@ impl<'a> GcContext<'a> {
             pool,
             gc_color,
             roots: Vec::new(),
+            fiber_roots: Vec::new(),
+            module_roots: Vec::new(),
+            error_roots: Vec::new(),
+            type_roots: Vec::new(),
+            compiler_roots: Vec::new(),
+            host_roots: Vec::new(),
             phase: GcPhase::Pause,
             pause_budget_us: 500,
             gray: Vec::new(),

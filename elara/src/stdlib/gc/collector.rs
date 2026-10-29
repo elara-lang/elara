@@ -1,6 +1,7 @@
 use core::ptr::null_mut;
 
 use crate::gc::{GC_BLACK, GC_FIXED, GC_GRAY, GC_WHITE0};
+use crate::value::Value;
 
 use super::mark::{mark_children, mark_value};
 use super::sweep::{free_object, is_sweepable};
@@ -58,7 +59,18 @@ impl GcContext<'_> {
             }
         }
         self.gray.clear();
-        let roots = self.roots.clone();
+        let roots: Vec<Value> = [
+            &self.roots,
+            &self.fiber_roots,
+            &self.module_roots,
+            &self.error_roots,
+            &self.type_roots,
+            &self.compiler_roots,
+            &self.host_roots,
+        ]
+        .into_iter()
+        .flat_map(|group| group.iter().copied())
+        .collect();
         for value in roots {
             mark_value(value, &mut self.gray);
         }
