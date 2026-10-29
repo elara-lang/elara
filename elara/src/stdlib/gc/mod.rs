@@ -109,15 +109,43 @@ impl<'a> GcContext<'a> {
         }
     }
 
-    fn int_value(&mut self, value: i64) -> Result<Value, GcError> {
+    pub fn alloc_bytes(&mut self, size: usize) -> Result<NonNull<u8>, GcError> {
+        if let Some(pointer) = self.alloc.alloc_bytes(size) {
+            return Ok(pointer);
+        }
+        self.collect_all()?;
+        self.alloc.alloc_bytes(size).ok_or_else(GcError::oom)
+    }
+
+    pub fn allocate_boxed_i64_value(&mut self, value: i64) -> Result<Value, GcError> {
+        let gc_color = self.gc_color;
+        {
+            let alloc = &mut *self.alloc;
+            let all_objects = &mut *self.all_objects;
+            if let Some(result) = try_boxed_i64_value(alloc, all_objects, gc_color, value) {
+                return Ok(result);
+            }
+        }
+        self.collect_all()?;
         let alloc = &mut *self.alloc;
         let all_objects = &mut *self.all_objects;
-        let gc_color = self.gc_color;
-        val_from_i64(value, || {
-            allocate_boxed_i64(alloc, all_objects, gc_color, value)
-        })
-        .ok_or_else(GcError::oom)
+        try_boxed_i64_value(alloc, all_objects, gc_color, value).ok_or_else(GcError::oom)
     }
+
+    fn int_value(&mut self, value: i64) -> Result<Value, GcError> {
+        self.allocate_boxed_i64_value(value)
+    }
+}
+
+fn try_boxed_i64_value(
+    alloc: &mut GcAllocator,
+    all_objects: &mut *mut GcHeader,
+    gc_color: u8,
+    value: i64,
+) -> Option<Value> {
+    val_from_i64(value, || {
+        allocate_boxed_i64(alloc, all_objects, gc_color, value)
+    })
 }
 
 fn allocate_boxed_i64(

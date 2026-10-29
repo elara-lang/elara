@@ -19,3 +19,14 @@ fn gc_set_pause_budget_validates_positive_values() {
 fn gc_marks_open_and_closed_upvalues_and_their_values() {
     gc_cases::mark::gc_marks_open_and_closed_upvalues_and_their_values();
 }
+
+#[test]
+fn hard_memory_ceiling_triggers_emergency_gc_and_returns_err_oom() {
+    gc_cases::oom::hard_memory_ceiling_triggers_emergency_gc_and_returns_err_oom();
+}
+
+#[test]
+fn incremental_gc_reclaims_unreachable_cycles_arrays_tables_structs_enums_and_strings_to_zero_leak()
+{
+    gc_cases::reclaim::incremental_gc_reclaims_unreachable_cycles_arrays_tables_structs_enums_and_strings_to_zero_leak();
+}
