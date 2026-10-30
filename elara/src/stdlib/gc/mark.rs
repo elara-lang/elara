@@ -5,7 +5,8 @@ use crate::gc::{GC_BLACK, GC_FIXED, GC_GRAY};
 use crate::types::ObjTypeInfo;
 use crate::value::{
     FieldDesc, GcHeader, MapEntry, ObjArray, ObjBoxedI64, ObjEnum, ObjEnumType, ObjString,
-    ObjStruct, ObjStructType, ObjTable, ObjTuple, ObjType, Value, VariantDesc,
+    ObjStruct, ObjStructType, ObjTable, ObjTuple, ObjType, TABLE_FLAG_WEAK_K, TABLE_FLAG_WEAK_V,
+    Value, VariantDesc,
 };
 use crate::vm::{CallFrame, ObjClosure, ObjFiber, ObjNativeFn, ObjUpvalue};
 
@@ -117,7 +118,11 @@ pub(super) fn object_work(header: *mut GcHeader) -> u64 {
     }
 }
 
-pub(super) fn mark_children(header: *mut GcHeader, gray: &mut Vec<*mut GcHeader>) {
+pub(super) fn mark_children(
+    header: *mut GcHeader,
+    gray: &mut Vec<*mut GcHeader>,
+    weak_tables: &mut Vec<*mut ObjTable>,
+) {
     // SAFETY: `header` is a live object from the gray worklist.
     unsafe {
         match (*header).obj_type {
@@ -134,13 +139,22 @@ pub(super) fn mark_children(header: *mut GcHeader, gray: &mut Vec<*mut GcHeader>
                 if !table.metatable.is_null() {
                     mark_header(table.metatable.cast::<GcHeader>(), gray);
                 }
+                let weak_k = table.flags & TABLE_FLAG_WEAK_K != 0;
+                let weak_v = table.flags & TABLE_FLAG_WEAK_V != 0;
+                if weak_k || weak_v {
+                    weak_tables.push(table as *const ObjTable as *mut ObjTable);
+                }
                 if !table.entries.is_null() {
                     let capacity = table.mask as usize + 1;
                     for slot in 0..capacity {
                         let entry = &*table.entries.add(slot);
                         if !entry.key.is_nil() {
-                            mark_value(entry.key, gray);
-                            mark_value(entry.value, gray);
+                            if !weak_k {
+                                mark_value(entry.key, gray);
+                            }
+                            if !weak_v {
+                                mark_value(entry.value, gray);
+                            }
                         }
                     }
                 }

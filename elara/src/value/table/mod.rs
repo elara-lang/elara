@@ -102,6 +102,52 @@ fn weak_flags(metatable: *mut ObjTable) -> u32 {
     }
 }
 
+fn weak_value_is_white(value: Value, white: u8) -> bool {
+    if !value.is_obj() {
+        return false;
+    }
+    // SAFETY: Object-tagged values point to a live GcHeader.
+    unsafe { (*value.as_obj()).gc_color == white }
+}
+
+pub(crate) fn evict_weak_entries(table: *mut ObjTable, white: u8) {
+    if table.is_null() {
+        return;
+    }
+    // SAFETY: Callers pass a live ObjTable pointer from the GC worklist.
+    unsafe {
+        let flags = (*table).flags;
+        let weak_k = flags & TABLE_FLAG_WEAK_K != 0;
+        let weak_v = flags & TABLE_FLAG_WEAK_V != 0;
+        if !weak_k && !weak_v {
+            return;
+        }
+        let entries = (*table).entries;
+        let mask = (*table).mask as usize;
+        if entries.is_null() {
+            return;
+        }
+        let capacity = mask + 1;
+        let mut slot = 0usize;
+        while slot < capacity {
+            let entry = &*entries.add(slot);
+            if entry.key.is_nil() {
+                slot += 1;
+                continue;
+            }
+            let key_white = weak_k && weak_value_is_white(entry.key, white);
+            let value_white = weak_v && weak_value_is_white(entry.value, white);
+            if key_white || value_white {
+                if hash::remove_slot(table, slot, true).is_err() {
+                    break;
+                }
+            } else {
+                slot += 1;
+            }
+        }
+    }
+}
+
 pub fn table_from_entries(
     entries: &[(Value, Value)],
     alloc: &mut GcAllocator,

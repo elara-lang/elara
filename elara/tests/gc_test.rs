@@ -30,3 +30,8 @@ fn incremental_gc_reclaims_unreachable_cycles_arrays_tables_structs_enums_and_st
 {
     gc_cases::reclaim::incremental_gc_reclaims_unreachable_cycles_arrays_tables_structs_enums_and_strings_to_zero_leak();
 }
+
+#[test]
+fn weak_tables_evict_white_keys_and_values_during_atomic_phase() {
+    gc_cases::weak::weak_tables_evict_white_keys_and_values_during_atomic_phase();
+}

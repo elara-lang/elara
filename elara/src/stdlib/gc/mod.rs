@@ -3,9 +3,9 @@ use core::mem::size_of;
 use core::ptr::NonNull;
 use std::time::Instant;
 
-use crate::gc::{GC_BLACK, GcAllocator};
+use crate::gc::{GC_BLACK, GC_WHITE0, GcAllocator};
 use crate::status::ElaraStatus;
-use crate::value::{GcHeader, InternPool, ObjBoxedI64, Value, val_from_i64};
+use crate::value::{GcHeader, InternPool, ObjBoxedI64, ObjTable, Value, val_from_i64};
 use crate::vm::ObjUpvalue;
 
 mod collector;
@@ -68,7 +68,10 @@ pub struct GcContext<'a> {
     pub pause_budget_us: u32,
     pub work_units: u64,
     pub work_budget: u64,
+    pub current_white: u8,
     pub(super) gray: Vec<*mut GcHeader>,
+    pub(super) gray_again: Vec<*mut GcHeader>,
+    pub(super) weak_tables: Vec<*mut ObjTable>,
     pub(super) sweep_current: *mut GcHeader,
     pub(super) sweep_prev: *mut GcHeader,
 }
@@ -96,7 +99,10 @@ impl<'a> GcContext<'a> {
             pause_budget_us: 500,
             work_units: 0,
             work_budget: 64 * 1024,
+            current_white: GC_WHITE0,
             gray: Vec::new(),
+            gray_again: Vec::new(),
+            weak_tables: Vec::new(),
             sweep_current: core::ptr::null_mut(),
             sweep_prev: core::ptr::null_mut(),
         }
