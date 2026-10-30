@@ -3,7 +3,7 @@ use core::ptr::null_mut;
 use crate::gc::{GC_BLACK, GC_FIXED, GC_GRAY, GC_WHITE0};
 use crate::value::Value;
 
-use super::mark::{mark_children, mark_value};
+use super::mark::{mark_children, mark_value, object_work};
 use super::sweep::{free_object, is_sweepable};
 use super::{GcContext, GcError, GcPhase};
 
@@ -84,6 +84,7 @@ impl GcContext<'_> {
             self.phase = GcPhase::Atomic;
             return;
         };
+        self.work_units = self.work_units.saturating_add(object_work(header));
         // SAFETY: Gray entries are live objects from the object list.
         unsafe {
             if (*header).gc_color == GC_GRAY {
