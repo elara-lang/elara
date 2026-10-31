@@ -5,8 +5,8 @@ use crate::gc::{GC_BLACK, GC_FIXED, GC_GRAY};
 use crate::types::ObjTypeInfo;
 use crate::value::{
     FieldDesc, GcHeader, MapEntry, ObjArray, ObjBoxedI64, ObjEnum, ObjEnumType, ObjString,
-    ObjStruct, ObjStructType, ObjTable, ObjTuple, ObjType, TABLE_FLAG_WEAK_K, TABLE_FLAG_WEAK_V,
-    Value, VariantDesc,
+    ObjStruct, ObjStructType, ObjTable, ObjTuple, ObjType, ObjUserdata, TABLE_FLAG_WEAK_K,
+    TABLE_FLAG_WEAK_V, Value, VariantDesc,
 };
 use crate::vm::{CallFrame, ObjClosure, ObjFiber, ObjNativeFn, ObjUpvalue};
 
@@ -113,7 +113,10 @@ pub(super) fn object_work(header: *mut GcHeader) -> u64 {
                 size_of::<ObjTypeInfo>() as u64
                     + u64::from(info.tuple_arity) * size_of::<*mut ObjTypeInfo>() as u64
             }
-            ObjType::Userdata => size_of::<GcHeader>() as u64,
+            ObjType::Userdata => {
+                let userdata = &*header.cast::<ObjUserdata>();
+                (size_of::<ObjUserdata>() + userdata.size) as u64
+            }
         }
     }
 }

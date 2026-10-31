@@ -1,10 +1,12 @@
 use core::mem::size_of;
 
+use crate::compiler::{Instruction, LineRun, ObjProto, UpvalDesc};
+use crate::types::ObjTypeInfo;
 use crate::value::{
     FieldDesc, GcHeader, MapEntry, ObjArray, ObjBoxedI64, ObjEnum, ObjEnumType, ObjString,
-    ObjStruct, ObjStructType, ObjTable, ObjTuple, ObjType, Value, VariantDesc,
+    ObjStruct, ObjStructType, ObjTable, ObjTuple, ObjType, ObjUserdata, Value, VariantDesc,
 };
-use crate::vm::{CallFrame, ObjClosure, ObjFiber, ObjUpvalue};
+use crate::vm::{CallFrame, ObjClosure, ObjFiber, ObjNativeFn, ObjUpvalue};
 
 use super::GcContext;
 
@@ -23,6 +25,10 @@ pub(super) fn is_sweepable(object_type: ObjType) -> bool {
             | ObjType::Fiber
             | ObjType::Closure
             | ObjType::Upvalue
+            | ObjType::Proto
+            | ObjType::NativeFn
+            | ObjType::Userdata
+            | ObjType::TypeInfo
     )
 }
 
@@ -151,7 +157,70 @@ pub(super) fn free_object(context: &mut GcContext<'_>, header: *mut GcHeader) {
                     .alloc
                     .free_bytes(header.cast::<u8>(), size_of::<ObjUpvalue>());
             }
-            _ => {}
+            ObjType::Proto => {
+                let proto = &*header.cast::<ObjProto>();
+                if !proto.code.is_null() {
+                    let bytes = proto.code_capacity as usize * size_of::<Instruction>();
+                    context.alloc.free_bytes(proto.code.cast::<u8>(), bytes);
+                }
+                if !proto.ic_slots.is_null() {
+                    let bytes = proto.code_capacity as usize * size_of::<u32>();
+                    context.alloc.free_bytes(proto.ic_slots.cast::<u8>(), bytes);
+                }
+                if !proto.constants.is_null() {
+                    let bytes = proto.const_capacity as usize * size_of::<Value>();
+                    context
+                        .alloc
+                        .free_bytes(proto.constants.cast::<u8>(), bytes);
+                }
+                if !proto.protos.is_null() {
+                    let bytes = proto.proto_capacity as usize * size_of::<*mut ObjProto>();
+                    context.alloc.free_bytes(proto.protos.cast::<u8>(), bytes);
+                }
+                if !proto.upvalues.is_null() {
+                    let bytes = proto.upvalue_count as usize * size_of::<UpvalDesc>();
+                    context.alloc.free_bytes(proto.upvalues.cast::<u8>(), bytes);
+                }
+                if !proto.line_runs.is_null() {
+                    let bytes = proto.line_run_capacity as usize * size_of::<LineRun>();
+                    context
+                        .alloc
+                        .free_bytes(proto.line_runs.cast::<u8>(), bytes);
+                }
+                context
+                    .alloc
+                    .free_bytes(header.cast::<u8>(), size_of::<ObjProto>());
+            }
+            ObjType::NativeFn => {
+                context
+                    .alloc
+                    .free_bytes(header.cast::<u8>(), size_of::<ObjNativeFn>());
+            }
+            ObjType::Userdata => {
+                let userdata = &*header.cast::<ObjUserdata>();
+                if let Some(finalize) = userdata.descriptor.finalize {
+                    // SAFETY: `payload` owns `size` bytes until freed below.
+                    finalize(userdata.payload, userdata.size);
+                }
+                if !userdata.payload.is_null() && userdata.size > 0 {
+                    context.alloc.free_bytes(userdata.payload, userdata.size);
+                }
+                context
+                    .alloc
+                    .free_bytes(header.cast::<u8>(), size_of::<ObjUserdata>());
+            }
+            ObjType::TypeInfo => {
+                let info = &*header.cast::<ObjTypeInfo>();
+                if !info.tuple_elements.is_null() {
+                    let bytes = info.tuple_arity as usize * size_of::<*mut ObjTypeInfo>();
+                    context
+                        .alloc
+                        .free_bytes(info.tuple_elements.cast::<u8>(), bytes);
+                }
+                context
+                    .alloc
+                    .free_bytes(header.cast::<u8>(), size_of::<ObjTypeInfo>());
+            }
         }
     }
 }

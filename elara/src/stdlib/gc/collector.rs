@@ -18,6 +18,7 @@ impl GcContext<'_> {
             self.sweep_one();
         }
         self.phase = GcPhase::Pause;
+        self.update_threshold();
         Ok(())
     }
 
@@ -140,10 +141,15 @@ impl GcContext<'_> {
         self.sweep_current = *self.all_objects;
         self.sweep_prev = null_mut();
         self.phase = if self.sweep_current.is_null() {
+            self.update_threshold();
             GcPhase::Pause
         } else {
             GcPhase::Sweep
         };
+    }
+
+    fn update_threshold(&mut self) {
+        self.gc_threshold = (self.alloc.bytes_allocated / 100) * self.pause_multiplier as usize;
     }
 
     fn sweep_one(&mut self) {
@@ -167,11 +173,16 @@ impl GcContext<'_> {
             free_object(self, current);
         } else {
             // SAFETY: `current` is a live object on the object list.
-            unsafe { (*current).gc_color = self.current_white };
+            unsafe {
+                if (*current).gc_color != GC_FIXED {
+                    (*current).gc_color = self.current_white;
+                }
+            }
             self.sweep_prev = current;
         }
         self.sweep_current = next;
         if next.is_null() {
+            self.update_threshold();
             self.phase = GcPhase::Pause;
         }
     }
