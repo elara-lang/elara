@@ -113,6 +113,26 @@ impl<'a> GcContext<'a> {
     }
 
     /// # Safety
+    /// `object` must be null or point to a live GC object.
+    pub unsafe fn barrier_back_value(&mut self, object: *mut GcHeader, child: Value) {
+        if object.is_null() || !child.is_obj() {
+            return;
+        }
+        // SAFETY: `object` and the child header are live GC objects.
+        unsafe {
+            if (*object).gc_color != GC_BLACK {
+                return;
+            }
+            let child_header = child.as_obj();
+            let color = (*child_header).gc_color;
+            if color == GC_WHITE0 || color == crate::gc::GC_WHITE1 {
+                (*object).gc_color = crate::gc::GC_GRAY;
+                self.gray_again.push(object);
+            }
+        }
+    }
+
+    /// # Safety
     /// `parent` must be null or point to a live GC object.
     pub unsafe fn barrier_forward(&mut self, parent: *mut GcHeader, child: Value) {
         if parent.is_null() {
@@ -158,6 +178,31 @@ impl<'a> GcContext<'a> {
         let alloc = &mut *self.alloc;
         let all_objects = &mut *self.all_objects;
         try_boxed_i64_value(alloc, all_objects, gc_color, value).ok_or_else(GcError::oom)
+    }
+
+    pub fn set_pause_budget(&mut self, budget_us: u32) {
+        self.pause_budget_us = budget_us;
+    }
+
+    pub fn step_with_budget(&mut self, budget_us: u32) -> Result<bool, GcError> {
+        if self.phase == GcPhase::Pause && (*self.all_objects).is_null() {
+            return Ok(false);
+        }
+        if budget_us == 0 {
+            self.advance_one()?;
+        } else {
+            let started = Instant::now();
+            let start_work = self.work_units;
+            self.advance_one()?;
+            while self.phase != GcPhase::Pause
+                && started.elapsed().as_micros() < u128::from(budget_us)
+                && (self.work_budget == 0
+                    || self.work_units.saturating_sub(start_work) < self.work_budget)
+            {
+                self.advance_one()?;
+            }
+        }
+        Ok(self.phase != GcPhase::Pause)
     }
 
     fn int_value(&mut self, value: i64) -> Result<Value, GcError> {
@@ -258,24 +303,8 @@ impl GcModule {
             }
             None => context.pause_budget_us,
         };
-        if context.phase == GcPhase::Pause && (*context.all_objects).is_null() {
-            return Ok(Value::FALSE);
-        }
-        if budget_us == 0 {
-            context.advance_one()?;
-        } else {
-            let started = Instant::now();
-            let start_work = context.work_units;
-            context.advance_one()?;
-            while context.phase != GcPhase::Pause
-                && started.elapsed().as_micros() < u128::from(budget_us)
-                && (context.work_budget == 0
-                    || context.work_units.saturating_sub(start_work) < context.work_budget)
-            {
-                context.advance_one()?;
-            }
-        }
-        Ok(Value::from_bool(context.phase != GcPhase::Pause))
+        let running = context.step_with_budget(budget_us)?;
+        Ok(Value::from_bool(running))
     }
 
     pub fn bytes_used(

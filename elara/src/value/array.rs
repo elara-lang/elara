@@ -1,7 +1,7 @@
 use core::fmt;
 use core::mem::size_of;
 
-use crate::gc::GcAllocator;
+use crate::gc::{GcAllocator, gc_barrier_back_val};
 use crate::status::ElaraStatus;
 use crate::types::value_type_name;
 
@@ -150,7 +150,10 @@ pub fn array_set(
         }
         // SAFETY: `slot < len` and `data` owns at least `len` initialized
         // Value slots.
-        unsafe { *data.add(slot) = value };
+        unsafe {
+            *data.add(slot) = value;
+            gc_barrier_back_val(pointer.cast::<GcHeader>(), value);
+        }
         return Ok(());
     }
 
@@ -194,6 +197,7 @@ pub fn array_set(
         array.capacity = new_capacity;
         array.len = new_len;
         array.version = array.version.wrapping_add(1);
+        gc_barrier_back_val(pointer.cast::<GcHeader>(), value);
     }
     Ok(())
 }

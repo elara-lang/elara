@@ -1,6 +1,7 @@
 use core::ptr::null_mut;
 
 use crate::compiler::ObjProto;
+use crate::gc::gc_barrier_back_val;
 use crate::value::{
     MapEntry, ObjEnum, ObjString, ObjStruct, ObjTable, ObjType, TABLE_FLAG_FROZEN, Value,
 };
@@ -278,6 +279,10 @@ impl crate::vm::Vm<'_> {
                 return Ok(None);
             }
             instance.fields_mut()[index] = value;
+            // SAFETY: `object` is a live struct and `value` a live Value.
+            unsafe {
+                gc_barrier_back_val(object.as_obj(), value);
+            }
         } else {
             // SAFETY: The value tag was verified as ObjType::Enum and index
             // was validated against the active variant's field count.
@@ -299,6 +304,10 @@ impl crate::vm::Vm<'_> {
                 return Ok(None);
             }
             instance.fields_mut()[index] = value;
+            // SAFETY: `object` is a live enum and `value` a live Value.
+            unsafe {
+                gc_barrier_back_val(object.as_obj(), value);
+            }
         }
         Ok(Some(()))
     }
