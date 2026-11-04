@@ -11,6 +11,7 @@ pub mod prelude;
 mod runtime;
 mod type_ops;
 pub mod upvalue;
+pub mod verify;
 
 pub use error::{
     ELARA_MAX_TRACE_FRAMES, ErrorFrame, ErrorState, RaisedError, TraceEntry, is_catchable_status,
@@ -34,3 +35,4 @@ pub use prelude::{
 };
 pub use runtime::{NativeCall, ObjClosure, ObjNativeFn, Vm};
 pub use upvalue::ObjUpvalue;
+pub use verify::{VerifiedBytecode, VerifyError, verify_and_decode, verify_module};
