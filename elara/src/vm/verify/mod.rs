@@ -9,6 +9,8 @@ use crate::compiler::bytecode::{
 use crate::compiler::{Instruction, OP_SETFIELD, is_valid_identifier};
 use crate::lexer::ELARA_MAX_IDENT_LEN;
 
+mod proto;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifyError {
     pub message: String,
@@ -55,6 +57,7 @@ pub fn verify_and_decode(bytes: &[u8]) -> Result<VerifiedBytecode, VerifyError> 
     if !reader.is_empty() {
         return Err(VerifyError::new("Trailing bytes in bytecode payload"));
     }
+    proto::verify_proto_tree(&root, &types, header.is_stripped())?;
     validate_interface(&interface, &types, &root)?;
     Ok(VerifiedBytecode {
         header,

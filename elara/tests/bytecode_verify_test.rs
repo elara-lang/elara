@@ -1,9 +1,12 @@
 use elara::compiler::bytecode::{
     BuiltinTypeTag, BytecodeConstant, BytecodeExport, BytecodeExportKind, BytecodeField,
-    BytecodeInterface, BytecodeProto, BytecodeType, BytecodeTypeTable, encode_container,
-    encode_module_payload, write_u16_le,
+    BytecodeInterface, BytecodeLineRun, BytecodeProto, BytecodeType, BytecodeTypeTable,
+    BytecodeUpvalue, encode_container, encode_module_payload, write_u16_le,
 };
-use elara::compiler::{Instruction, OP_RETURN, OP_SETFIELD, PROTO_FLAG_MODULE};
+use elara::compiler::{
+    Instruction, OP_CLOSURE, OP_EQ, OP_GETUPVAL, OP_IMPORT, OP_JMP, OP_LOADK, OP_MOVE,
+    OP_NEWSTRUCT, OP_NEWTUPLE, OP_NOP, OP_RETURN, OP_SETFIELD, PROTO_FLAG_MODULE,
+};
 use elara::vm::verify::{VerifyError, verify_module};
 
 fn sample_types() -> BytecodeTypeTable {
@@ -53,7 +56,7 @@ fn sample_root() -> BytecodeProto {
             BytecodeConstant::Type(1),
         ],
         upvalues: Vec::new(),
-        line_runs: Vec::new(),
+        line_runs: vec![BytecodeLineRun { line: 1, count: 2 }],
         children: Vec::new(),
     }
 }
@@ -66,7 +69,7 @@ fn valid_bytes() -> Vec<u8> {
 }
 
 fn assert_error(bytes: &[u8], expected: &str) -> VerifyError {
-    let error = verify_module(bytes).expect_err("expected verify error");
+    let error = verify_module(bytes).expect_err(&format!("expected verify error: {expected}"));
     assert!(
         error.message.contains(expected),
         "expected {expected:?} in {:?}",
@@ -77,9 +80,7 @@ fn assert_error(bytes: &[u8], expected: &str) -> VerifyError {
 
 fn bytes_with_raw_interface(interface_bytes: &[u8]) -> Vec<u8> {
     let mut payload = Vec::new();
-    BytecodeTypeTable::default()
-        .encode(&mut payload)
-        .expect("types");
+    sample_types().encode(&mut payload).expect("types");
     payload.extend_from_slice(interface_bytes);
     sample_root().encode(&mut payload, false).expect("root");
     encode_container(&payload, 0)
@@ -230,6 +231,7 @@ fn verifier_rejects_recursive_by_value_types_and_invalid_interface_exports() {
 
     let mut missing_store = sample_root();
     missing_store.code = vec![Instruction::make_abc(OP_RETURN, 0, 1, 0).0];
+    missing_store.line_runs = vec![BytecodeLineRun { line: 1, count: 1 }];
     let payload =
         encode_module_payload(&sample_types(), &sample_interface(), &missing_store, false)
             .expect("missing store payload");
@@ -255,5 +257,193 @@ fn verifier_rejects_recursive_by_value_types_and_invalid_interface_exports() {
     assert_error(
         &bytes_with_raw_interface(&raw_interface),
         "Invalid export name '1bad'",
+    );
+}
+
+fn bytes_for_root(root: BytecodeProto) -> Vec<u8> {
+    let payload =
+        encode_module_payload(&sample_types(), &BytecodeInterface::default(), &root, false)
+            .expect("root payload");
+    encode_container(&payload, 0)
+}
+
+fn root_with(
+    code: Vec<u32>,
+    max_stack_size: u8,
+    constants: Vec<BytecodeConstant>,
+) -> BytecodeProto {
+    BytecodeProto {
+        source_name: String::new(),
+        name: String::new(),
+        num_params: 0,
+        is_vararg: 0,
+        max_stack_size,
+        flags: PROTO_FLAG_MODULE,
+        line_runs: vec![BytecodeLineRun {
+            line: 1,
+            count: code.len() as u32,
+        }],
+        code,
+        constants,
+        upvalues: Vec::new(),
+        children: Vec::new(),
+    }
+}
+
+#[test]
+fn verifier_rejects_out_of_bounds_registers_constants_types_upvalues_jumps_and_bad_pairs() {
+    let constants = || {
+        vec![
+            BytecodeConstant::String("run".to_string()),
+            BytecodeConstant::Type(1),
+        ]
+    };
+
+    let root = root_with(
+        vec![
+            Instruction::make_abc(OP_MOVE, 3, 0, 0).0,
+            Instruction::make_abc(OP_RETURN, 0, 1, 0).0,
+        ],
+        2,
+        constants(),
+    );
+    assert_error(&bytes_for_root(root), "Register R[3] out of bounds");
+
+    let root = root_with(
+        vec![
+            Instruction::make_abx(OP_LOADK, 0, 5).0,
+            Instruction::make_abc(OP_RETURN, 0, 1, 0).0,
+        ],
+        2,
+        constants(),
+    );
+    assert_error(&bytes_for_root(root), "Constant index 5 out of bounds");
+
+    let root = root_with(
+        vec![
+            Instruction::make_abx(OP_NEWSTRUCT, 0, 0).0,
+            Instruction::make_abc(OP_RETURN, 0, 1, 0).0,
+        ],
+        2,
+        constants(),
+    );
+    assert_error(&bytes_for_root(root), "must be a type");
+
+    let root = root_with(
+        vec![
+            Instruction::make_abx(OP_IMPORT, 0, 1).0,
+            Instruction::make_abc(OP_RETURN, 0, 1, 0).0,
+        ],
+        2,
+        constants(),
+    );
+    assert_error(&bytes_for_root(root), "must be a string");
+
+    let root = root_with(
+        vec![
+            Instruction::make_abc(OP_GETUPVAL, 0, 0, 0).0,
+            Instruction::make_abc(OP_RETURN, 0, 1, 0).0,
+        ],
+        2,
+        constants(),
+    );
+    assert_error(&bytes_for_root(root), "Upvalue index 0 out of bounds");
+
+    let root = root_with(
+        vec![
+            Instruction::make_sj(OP_JMP, 50).0,
+            Instruction::make_abc(OP_RETURN, 0, 1, 0).0,
+        ],
+        2,
+        constants(),
+    );
+    assert_error(&bytes_for_root(root), "Jump target out of bounds");
+
+    let root = root_with(
+        vec![
+            Instruction::make_sj(OP_JMP, 0).0,
+            Instruction::make_abc(OP_RETURN, 0, 1, 0).0,
+        ],
+        2,
+        constants(),
+    );
+    assert_error(&bytes_for_root(root), "OP_JMP offset must be non-zero");
+
+    let root = root_with(
+        vec![
+            Instruction::make_abc(OP_EQ, 0, 0, 0).0,
+            Instruction::make_abc(OP_RETURN, 0, 1, 0).0,
+        ],
+        2,
+        constants(),
+    );
+    assert_error(&bytes_for_root(root), "must be followed by OP_JMP");
+
+    let root = root_with(
+        vec![
+            Instruction::make_abc(OP_NEWTUPLE, 0, 0, 0).0,
+            Instruction::make_abc(OP_RETURN, 0, 1, 0).0,
+        ],
+        2,
+        constants(),
+    );
+    assert_error(&bytes_for_root(root), "count must be at least 1");
+
+    let root = root_with(
+        vec![
+            Instruction::make_abx(OP_CLOSURE, 0, 2).0,
+            Instruction::make_abc(OP_RETURN, 0, 1, 0).0,
+        ],
+        2,
+        constants(),
+    );
+    assert_error(&bytes_for_root(root), "Child prototype index out of bounds");
+
+    let root = root_with(
+        vec![
+            Instruction::make_abc(OP_RETURN, 0, 1, 0).0,
+            Instruction::make_sj(OP_JMP, -3).0,
+        ],
+        2,
+        constants(),
+    );
+    assert_error(&bytes_for_root(root), "Jump target out of bounds");
+
+    let mut root = root_with(
+        vec![Instruction::make_abc(OP_NOP, 0, 0, 0).0],
+        2,
+        constants(),
+    );
+    assert_error(&bytes_for_root(root.clone()), "Last instruction");
+    root.line_runs.clear();
+    assert_error(&bytes_for_root(root), "Line table does not cover");
+
+    let child = BytecodeProto {
+        source_name: String::new(),
+        name: String::new(),
+        num_params: 0,
+        is_vararg: 0,
+        max_stack_size: 2,
+        flags: 0,
+        code: vec![Instruction::make_abc(OP_RETURN, 0, 1, 0).0],
+        constants: Vec::new(),
+        upvalues: vec![BytecodeUpvalue {
+            index: 9,
+            is_local: 1,
+            is_const: 0,
+            reserved: 0,
+        }],
+        line_runs: vec![BytecodeLineRun { line: 1, count: 1 }],
+        children: Vec::new(),
+    };
+    let mut parent = root_with(
+        vec![Instruction::make_abc(OP_RETURN, 0, 1, 0).0],
+        2,
+        constants(),
+    );
+    parent.children.push(child);
+    assert_error(
+        &bytes_for_root(parent),
+        "Child upvalue 0 local index out of bounds",
     );
 }
