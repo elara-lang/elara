@@ -35,4 +35,6 @@ pub use prelude::{
 };
 pub use runtime::{NativeCall, ObjClosure, ObjNativeFn, Vm};
 pub use upvalue::ObjUpvalue;
-pub use verify::{VerifiedBytecode, VerifyError, verify_and_decode, verify_module};
+pub use verify::{
+    LoadError, VerifiedBytecode, VerifyError, load_bytecode, verify_and_decode, verify_module,
+};

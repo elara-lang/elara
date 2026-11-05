@@ -16,6 +16,17 @@ pub(super) fn mark_value(value: Value, gray: &mut Vec<*mut GcHeader>) {
     }
 }
 
+fn mark_compact_type_info(info: *mut crate::value::TypeInfo, gray: &mut Vec<*mut GcHeader>) {
+    if info.is_null() {
+        return;
+    }
+    let offset = core::mem::offset_of!(ObjTypeInfo, tag);
+    // SAFETY: Compact TypeInfo pointers reference the tag/optional prefix of
+    // a live ObjTypeInfo object.
+    let header = (info as *mut u8).wrapping_sub(offset).cast::<GcHeader>();
+    mark_header(header, gray);
+}
+
 pub(super) fn mark_header(header: *mut GcHeader, gray: &mut Vec<*mut GcHeader>) {
     if header.is_null() {
         return;
@@ -200,6 +211,7 @@ pub(super) fn mark_children(
                         if !field.name.is_null() {
                             mark_header(field.name.cast::<GcHeader>(), gray);
                         }
+                        mark_compact_type_info(field.ty, gray);
                     }
                 }
             }
@@ -223,6 +235,7 @@ pub(super) fn mark_children(
                                 if !field.name.is_null() {
                                     mark_header(field.name.cast::<GcHeader>(), gray);
                                 }
+                                mark_compact_type_info(field.ty, gray);
                             }
                         }
                     }

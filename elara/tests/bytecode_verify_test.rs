@@ -1,3 +1,5 @@
+use core::ptr::null_mut;
+
 use elara::compiler::bytecode::{
     BuiltinTypeTag, BytecodeConstant, BytecodeExport, BytecodeExportKind, BytecodeField,
     BytecodeInterface, BytecodeLineRun, BytecodeProto, BytecodeType, BytecodeTypeTable,
@@ -7,6 +9,10 @@ use elara::compiler::{
     Instruction, OP_CLOSURE, OP_EQ, OP_GETUPVAL, OP_IMPORT, OP_JMP, OP_LOADK, OP_MOVE,
     OP_NEWSTRUCT, OP_NEWTUPLE, OP_NOP, OP_RETURN, OP_SETFIELD, PROTO_FLAG_MODULE,
 };
+use elara::gc::GcAllocator;
+use elara::status::ElaraStatus;
+use elara::value::{GcHeader, InternPool};
+use elara::vm::load_bytecode;
 use elara::vm::verify::{VerifyError, verify_module};
 
 fn sample_types() -> BytecodeTypeTable {
@@ -124,6 +130,18 @@ fn loader_rejects_bad_magic_version_flags_reserved_crc_and_length_mismatch() {
     let last = bad.len() - 1;
     bad[last] ^= 0xFF;
     assert_error(&bad, "CRC32C mismatch");
+
+    let mut alloc = GcAllocator::new();
+    let mut all_objects: *mut GcHeader = null_mut();
+    let mut pool = InternPool::new(1);
+    let mut bad = valid.clone();
+    bad[0] ^= 0xFF;
+    let error = load_bytecode(&bad, &mut alloc, &mut all_objects, &mut pool, 0)
+        .expect_err("verify failure");
+    assert_eq!(error.status, ElaraStatus::ErrVerify);
+    assert!(error.message.starts_with("Verify error: "));
+    assert_eq!(alloc.bytes_allocated, 0);
+    assert!(all_objects.is_null());
 }
 
 #[test]
