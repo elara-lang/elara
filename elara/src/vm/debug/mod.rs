@@ -274,6 +274,30 @@ impl<'a> Vm<'a> {
         );
     }
 
+    pub(super) fn fire_count_hook(&mut self, proto: *mut ObjProto, line: u32, pc: usize) {
+        if self.debug.hook_mask & ELARA_HOOK_COUNT == 0 || self.debug.in_hook {
+            return;
+        }
+        if self.debug.count_interval == 0 {
+            self.debug.count_interval = 1;
+        }
+        if self.debug.count_remaining == 0 {
+            self.debug.count_remaining = self.debug.count_interval;
+        }
+        self.debug.count_remaining -= 1;
+        if self.debug.count_remaining == 0 {
+            self.debug.count_remaining = self.debug.count_interval;
+            self.fire_debug_event(
+                ELARA_HOOK_COUNT,
+                proto_source_pointer(proto),
+                proto_name_pointer(proto),
+                line,
+                0,
+                pc as u32,
+            );
+        }
+    }
+
     pub(super) fn fire_native_call_hook(&mut self, name: *mut ObjString) {
         if self.debug.hook_mask & ELARA_HOOK_CALL == 0 {
             return;

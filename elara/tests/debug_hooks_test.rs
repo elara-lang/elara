@@ -1,10 +1,12 @@
 use core::ffi::{CStr, c_char, c_void};
 use core::ptr::null_mut;
 
-use elara::compiler::{Instruction, OP_CALL, OP_LOADI, OP_RETURN, ProtoContext};
+use elara::compiler::{Instruction, OP_CALL, OP_EQ, OP_JMP, OP_LOADI, OP_RETURN, ProtoContext};
 use elara::gc::GcAllocator;
 use elara::value::{GcHeader, InternPool, Value};
-use elara::vm::{DebugEvent, ELARA_HOOK_CALL, ELARA_HOOK_LINE, ELARA_HOOK_RET, Vm};
+use elara::vm::{
+    DebugEvent, ELARA_HOOK_CALL, ELARA_HOOK_COUNT, ELARA_HOOK_LINE, ELARA_HOOK_RET, Vm,
+};
 
 #[allow(dead_code)]
 #[path = "vm_cases/support.rs"]
@@ -250,6 +252,119 @@ fn stripped_debug_info_reports_line_zero_and_suppresses_line_hooks() {
                 },
             ]
         );
+    }
+
+    cleanup_vm_objects(&mut alloc, all_objects, &mut pool);
+}
+
+struct CountContext {
+    events: Vec<(u32, u32)>,
+}
+
+unsafe fn count_hook(_vm: &mut Vm<'_>, event: &DebugEvent, ud: *mut c_void) {
+    // SAFETY: `ud` points to the stack `CountContext` during execution.
+    let context = unsafe { &mut *ud.cast::<CountContext>() };
+    context.events.push((event.event, event.pc_offset));
+}
+
+#[test]
+fn count_hook_fires_at_exact_dispatched_instruction_intervals() {
+    let mut alloc = GcAllocator::new();
+    let mut all_objects: *mut GcHeader = null_mut();
+    let mut pool = InternPool::new(1);
+
+    let (linear_proto, fused_proto) = {
+        let mut context = ProtoContext::new(&mut alloc, &mut all_objects, &mut pool, 0);
+        let linear_proto = build_proto(
+            "linear",
+            |builder, _| {
+                builder.max_stack_size = 5;
+                for (register, value) in [(0, 1), (1, 2), (2, 3), (3, 4)] {
+                    builder.emit(Instruction::make_asbx(OP_LOADI, register, value), 1);
+                }
+                builder.emit(Instruction::make_abc(OP_RETURN, 0, 1, 0), 1);
+            },
+            &mut context,
+        );
+        let fused_proto = build_proto(
+            "fused",
+            |builder, _| {
+                builder.max_stack_size = 4;
+                builder.emit(Instruction::make_asbx(OP_LOADI, 0, 1), 1);
+                builder.emit(Instruction::make_abc(OP_EQ, 1, 0, 0), 1);
+                builder.emit(Instruction::make_sj(OP_JMP, 0), 1);
+                builder.emit(Instruction::make_abc(OP_RETURN, 0, 1, 0), 1);
+            },
+            &mut context,
+        );
+        (linear_proto, fused_proto)
+    };
+
+    {
+        let mut vm = Vm::new(&mut alloc, &mut all_objects, &mut pool, 0);
+        let linear = vm.new_closure(linear_proto).expect("linear closure");
+        let fused = vm.new_closure(fused_proto).expect("fused closure");
+        let mut context = CountContext { events: Vec::new() };
+        vm.set_hook(
+            Some(count_hook),
+            (&raw mut context).cast::<c_void>(),
+            ELARA_HOOK_COUNT,
+            2,
+        );
+        assert_eq!(vm.debug_state().count_interval, 2);
+        assert_eq!(vm.debug_state().count_remaining, 2);
+        assert_eq!(
+            vm.execute(linear, &[]).expect("execute linear"),
+            Value::from_i48(1)
+        );
+        assert_eq!(
+            context.events,
+            vec![(ELARA_HOOK_COUNT, 1), (ELARA_HOOK_COUNT, 3)]
+        );
+        assert_eq!(vm.debug_state().count_remaining, 1);
+
+        context.events.clear();
+        vm.set_hook(
+            Some(count_hook),
+            (&raw mut context).cast::<c_void>(),
+            ELARA_HOOK_COUNT,
+            0,
+        );
+        assert_eq!(vm.debug_state().count_interval, 1);
+        assert_eq!(vm.debug_state().count_remaining, 1);
+        assert_eq!(
+            vm.execute(linear, &[]).expect("execute interval one"),
+            Value::from_i48(1)
+        );
+        assert_eq!(
+            context.events,
+            vec![
+                (ELARA_HOOK_COUNT, 0),
+                (ELARA_HOOK_COUNT, 1),
+                (ELARA_HOOK_COUNT, 2),
+                (ELARA_HOOK_COUNT, 3),
+                (ELARA_HOOK_COUNT, 4),
+            ]
+        );
+
+        context.events.clear();
+        vm.set_hook(
+            Some(count_hook),
+            (&raw mut context).cast::<c_void>(),
+            ELARA_HOOK_COUNT,
+            2,
+        );
+        assert_eq!(
+            vm.execute(fused, &[]).expect("execute fused"),
+            Value::from_i48(1)
+        );
+        assert_eq!(context.events, vec![(ELARA_HOOK_COUNT, 1)]);
+        assert_eq!(vm.debug_state().count_remaining, 1);
+
+        vm.set_hook(None, null_mut(), ELARA_HOOK_COUNT, 2);
+        assert_eq!(vm.debug_state().hook_mask, 0);
+        assert_eq!(vm.debug_state().count_interval, 0);
+        assert_eq!(vm.debug_state().count_remaining, 0);
     }
 
     cleanup_vm_objects(&mut alloc, all_objects, &mut pool);
