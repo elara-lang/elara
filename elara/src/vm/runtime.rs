@@ -10,6 +10,7 @@ use crate::value::{
     table_from_entries,
 };
 
+use super::debug::DebugState;
 use super::module::{ELARA_CAP_ALL, ModuleCache, ModuleError, RuntimeModuleLoader};
 use super::{ObjUpvalue, RaisedError};
 
@@ -94,6 +95,8 @@ pub(super) struct ActiveFrame {
     pub reg_count: usize,
     pub closure: *mut ObjClosure,
     pub open_top: usize,
+    pub pc: usize,
+    pub line: u32,
 }
 
 pub struct Vm<'a> {
@@ -106,6 +109,7 @@ pub struct Vm<'a> {
     pub gas_remaining: i64,
     pub module_cache: ModuleCache,
     pub module_loader: Option<Box<dyn RuntimeModuleLoader>>,
+    pub debug: DebugState,
     pub(super) frames: Vec<ActiveFrame>,
     pub(super) open_upvalues: Vec<OpenUpvalue>,
     pub(super) iterators: BTreeMap<(u64, u8), IterableIterator>,
@@ -134,6 +138,7 @@ impl<'a> Vm<'a> {
             gas_remaining: 0,
             module_cache: ModuleCache::new(ELARA_CAP_ALL),
             module_loader: None,
+            debug: DebugState::new(),
             frames: Vec::new(),
             open_upvalues: Vec::new(),
             iterators: BTreeMap::new(),
