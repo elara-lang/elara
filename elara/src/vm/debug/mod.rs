@@ -2,7 +2,7 @@ use core::ffi::c_void;
 use core::ptr::null_mut;
 
 use crate::compiler::ObjProto;
-use crate::value::ObjString;
+use crate::value::{ObjString, Value};
 
 use super::runtime::Vm;
 
@@ -12,6 +12,28 @@ pub const ELARA_HOOK_LINE: u32 = 1 << 2;
 pub const ELARA_HOOK_COUNT: u32 = 1 << 3;
 
 const ANONYMOUS_NAME: &[u8] = b"<anonymous>\0";
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FrameInfo {
+    pub source_name: *const u8,
+    pub line: u32,
+    pub num_params: u16,
+    pub num_locals: u16,
+    pub is_tail_call: u8,
+    pub is_native: u8,
+}
+
+impl FrameInfo {
+    pub const EMPTY: Self = Self {
+        source_name: core::ptr::null(),
+        line: 0,
+        num_params: 0,
+        num_locals: 0,
+        is_tail_call: 0,
+        is_native: 0,
+    };
+}
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
@@ -272,6 +294,126 @@ impl<'a> Vm<'a> {
             0,
             pc as u32,
         );
+    }
+
+    fn debug_frame_at(&self, depth: u32) -> Option<&super::runtime::ActiveFrame> {
+        let depth = depth as usize;
+        if depth >= self.frames.len() {
+            return None;
+        }
+        Some(&self.frames[self.frames.len() - 1 - depth])
+    }
+
+    #[must_use]
+    pub fn debug_get_frame(&self, depth: u32) -> Option<FrameInfo> {
+        let frame = self.debug_frame_at(depth)?;
+        // SAFETY: Active frames own a live closure and prototype.
+        let proto = unsafe { (*frame.closure).proto };
+        if proto.is_null() {
+            return None;
+        }
+        // SAFETY: `proto` is a live ObjProto.
+        let (num_params, max_stack) =
+            unsafe { ((*proto).num_params as u16, (*proto).max_stack_size as u16) };
+        let line = unsafe { (*proto).get_line(frame.pc as u32) };
+        Some(FrameInfo {
+            source_name: proto_source_pointer(proto),
+            line,
+            num_params,
+            num_locals: max_stack,
+            is_tail_call: u8::from(frame.is_tail_call),
+            is_native: 0,
+        })
+    }
+
+    /// # Safety
+    /// `out_info` must be null or point to writable `FrameInfo` storage.
+    pub unsafe fn elara_debug_get_frame(&self, depth: u32, out_info: *mut FrameInfo) -> bool {
+        if out_info.is_null() {
+            return false;
+        }
+        let Some(info) = self.debug_get_frame(depth) else {
+            return false;
+        };
+        // SAFETY: `out_info` is non-null and points to writable storage.
+        unsafe {
+            out_info.write(info);
+        }
+        true
+    }
+
+    #[must_use]
+    pub fn debug_get_local(&self, depth: u32, reg_idx: u16) -> Option<Value> {
+        let frame = self.debug_frame_at(depth)?;
+        if frame.closure.is_null() {
+            return None;
+        }
+        // SAFETY: The frame owns a live closure and prototype.
+        let proto = unsafe { (*frame.closure).proto };
+        if proto.is_null() {
+            return None;
+        }
+        // SAFETY: `proto` is a live ObjProto.
+        let max_stack = unsafe { (*proto).max_stack_size as usize };
+        let index = reg_idx as usize;
+        if index >= max_stack || index >= frame.reg_count || frame.regs.is_null() {
+            return None;
+        }
+        // SAFETY: `index < reg_count` and `regs` owns that many live register slots.
+        Some(unsafe { *frame.regs.add(index) })
+    }
+
+    /// # Safety
+    /// `out_val` must be null or point to writable `Value` storage.
+    pub unsafe fn elara_debug_get_local(
+        &self,
+        depth: u32,
+        reg_idx: u16,
+        out_val: *mut Value,
+    ) -> bool {
+        if out_val.is_null() {
+            return false;
+        }
+        let Some(value) = self.debug_get_local(depth, reg_idx) else {
+            return false;
+        };
+        // SAFETY: `out_val` is non-null and points to writable storage.
+        unsafe {
+            out_val.write(value);
+        }
+        true
+    }
+
+    pub fn debug_set_local(&mut self, depth: u32, reg_idx: u16, value: Value) -> bool {
+        let len = self.frames.len();
+        let depth = depth as usize;
+        if depth >= len {
+            return false;
+        }
+        let frame = &mut self.frames[len - 1 - depth];
+        if frame.closure.is_null() {
+            return false;
+        }
+        // SAFETY: The frame owns a live closure and prototype.
+        let proto = unsafe { (*frame.closure).proto };
+        if proto.is_null() {
+            return false;
+        }
+        // SAFETY: `proto` is a live ObjProto.
+        let max_stack = unsafe { (*proto).max_stack_size as usize };
+        let index = reg_idx as usize;
+        if index >= max_stack || index >= frame.reg_count || frame.regs.is_null() {
+            return false;
+        }
+        // SAFETY: `index < reg_count` and `regs` owns that many live register slots.
+        unsafe {
+            *frame.regs.add(index) = value;
+        }
+        true
+    }
+
+    pub fn elara_debug_set_local(&mut self, depth: u32, reg_idx: u16, value: Value) -> bool {
+        self.debug_set_local(depth, reg_idx, value)
     }
 
     pub(super) fn fire_count_hook(&mut self, proto: *mut ObjProto, line: u32, pc: usize) {
