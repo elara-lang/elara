@@ -279,6 +279,7 @@ impl<'a> Vm<'a> {
                 is_tail_call,
             });
             self.max_frame_depth = self.max_frame_depth.max(self.frames.len());
+            self.profile_call(proto);
             self.debug.last_line = 0;
             self.fire_call_hook(proto);
             let result = self.run_loop(proto, current_closure, frame_id, &mut regs, &varargs);
@@ -367,6 +368,9 @@ impl<'a> Vm<'a> {
             // SAFETY: `pc < code_count` and `code` owns that many instructions.
             let instruction = unsafe { *code.add(pc) };
             let opcode = instruction.opcode_raw();
+            if self.debug.profiler_enabled {
+                self.profile_instruction(opcode);
+            }
             let a = instruction.a();
             let b = instruction.b();
             let c = instruction.c();
