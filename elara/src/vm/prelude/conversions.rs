@@ -131,7 +131,7 @@ fn string_text(value: Value) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
-pub(super) fn parse_int_text(text: &str) -> Option<i64> {
+pub(crate) fn parse_int_text(text: &str) -> Option<i64> {
     let trimmed = text.trim_matches(|character: char| character.is_ascii_whitespace());
     let (negative, rest) = split_sign(trimmed);
     let (radix, digits) =
@@ -175,7 +175,7 @@ pub(super) fn parse_int_base_text(text: &str, radix: u32) -> Option<i64> {
     i64::from_str_radix(&signed, radix).ok()
 }
 
-pub(super) fn parse_float_text(text: &str) -> Option<f64> {
+pub(crate) fn parse_float_text(text: &str) -> Option<f64> {
     let trimmed = text.trim_matches(|character: char| character.is_ascii_whitespace());
     let lowered = trimmed.to_ascii_lowercase();
     let (negative, body) = split_sign(&lowered);

@@ -7,15 +7,74 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use crate::ffi::state::{
     ElaraConfig, ElaraState, close_state, default_config, open_with_config_value,
 };
+use crate::status::ElaraStatus;
+
+mod values;
+pub use values::*;
 
 pub const ELARA_API_VERSION: u32 = 1;
 static ELARA_VERSION_C: &[u8] = b"Elara 1.0.0\0";
+
+#[repr(i32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FfiStatus {
+    Ok = 0,
+    Yield = 1,
+    ErrSyntax = 2,
+    ErrRuntime = 3,
+    ErrOom = 4,
+    ErrGas = 5,
+    ErrVerify = 6,
+    ErrModule = 7,
+    ErrType = 8,
+}
+
+impl From<ElaraStatus> for FfiStatus {
+    fn from(status: ElaraStatus) -> Self {
+        match status {
+            ElaraStatus::Ok => Self::Ok,
+            ElaraStatus::Yield => Self::Yield,
+            ElaraStatus::ErrSyntax => Self::ErrSyntax,
+            ElaraStatus::ErrRuntime => Self::ErrRuntime,
+            ElaraStatus::ErrOom => Self::ErrOom,
+            ElaraStatus::ErrGas => Self::ErrGas,
+            ElaraStatus::ErrVerify => Self::ErrVerify,
+            ElaraStatus::ErrModule => Self::ErrModule,
+            ElaraStatus::ErrType => Self::ErrType,
+        }
+    }
+}
 
 fn catch_default<T>(default: T, body: impl FnOnce() -> T) -> T {
     match catch_unwind(AssertUnwindSafe(body)) {
         Ok(value) => value,
         Err(_) => default,
     }
+}
+
+pub(crate) fn ffi_guard<T>(state: *mut ElaraState, default: T, body: impl FnOnce() -> T) -> T {
+    match catch_unwind(AssertUnwindSafe(body)) {
+        Ok(value) => value,
+        Err(_) => {
+            if !state.is_null() {
+                // SAFETY: `state` is a live pointer supplied by the host caller.
+                unsafe { (*state).set_last_error(ElaraStatus::ErrRuntime, "Internal error") };
+            }
+            default
+        }
+    }
+}
+
+pub(crate) fn set_status_error(
+    state: *mut ElaraState,
+    status: ElaraStatus,
+    message: &str,
+) -> FfiStatus {
+    if !state.is_null() {
+        // SAFETY: `state` is a live pointer supplied by the host caller.
+        unsafe { (*state).set_last_error(status, message) };
+    }
+    FfiStatus::from(status)
 }
 
 #[unsafe(no_mangle)]
