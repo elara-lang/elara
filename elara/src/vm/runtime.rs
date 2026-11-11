@@ -116,6 +116,7 @@ pub struct Vm<'a> {
     pub(super) iterators: BTreeMap<(u64, u8), IterableIterator>,
     pub(super) next_frame_id: u64,
     pub(super) max_frame_depth: usize,
+    pub(crate) c_boundary_depth: u32,
 }
 
 fn oom() -> RaisedError {
@@ -145,6 +146,7 @@ impl<'a> Vm<'a> {
             iterators: BTreeMap::new(),
             next_frame_id: 0,
             max_frame_depth: 0,
+            c_boundary_depth: 0,
         }
     }
 
