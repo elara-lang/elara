@@ -1,4 +1,5 @@
 use core::mem::size_of;
+use std::cell::Cell;
 
 use crate::compiler::{Instruction, LineRun, ObjProto, UpvalDesc};
 use crate::gc::{GC_BLACK, GC_FIXED, GC_GRAY};
@@ -9,6 +10,32 @@ use crate::value::{
     TABLE_FLAG_WEAK_V, Value, VariantDesc,
 };
 use crate::vm::{CallFrame, ObjClosure, ObjFiber, ObjNativeFn, ObjUpvalue};
+
+thread_local! {
+    static TRACE_GRAY: Cell<*mut Vec<*mut GcHeader>> =
+        const { Cell::new(core::ptr::null_mut()) };
+}
+
+fn with_trace_context<R>(gray: &mut Vec<*mut GcHeader>, body: impl FnOnce() -> R) -> R {
+    let pointer = gray as *mut Vec<*mut GcHeader>;
+    let previous = TRACE_GRAY.with(|slot| slot.replace(pointer));
+    let result = body();
+    TRACE_GRAY.with(|slot| slot.set(previous));
+    result
+}
+
+pub(crate) fn mark_value_from_trace(value: Value) {
+    TRACE_GRAY.with(|slot| {
+        let pointer = slot.get();
+        if !pointer.is_null() {
+            // SAFETY: The pointer is set only while a marking context is active
+            // on this thread and borrows the active gray worklist.
+            unsafe {
+                mark_value(value, &mut *pointer);
+            }
+        }
+    });
+}
 
 pub(super) fn mark_value(value: Value, gray: &mut Vec<*mut GcHeader>) {
     if value.is_obj() {
@@ -338,7 +365,13 @@ pub(super) fn mark_children(
                     }
                 }
             }
-            ObjType::String | ObjType::BoxedI64 | ObjType::Userdata => {}
+            ObjType::Userdata => {
+                let userdata = &*header.cast::<ObjUserdata>();
+                if let Some(trace) = userdata.descriptor.trace {
+                    with_trace_context(gray, || trace(userdata.payload));
+                }
+            }
+            ObjType::String | ObjType::BoxedI64 => {}
         }
     }
 }

@@ -1,9 +1,10 @@
 use core::ffi::{CStr, c_void};
 use core::ptr::{null, null_mut};
+use std::mem::size_of;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
-use elara::ffi::{ElaraCallContext, ElaraConfig, ElaraState, FfiStatus};
+use elara::ffi::{ElaraCallContext, ElaraConfig, ElaraState, ElaraUserdataDesc, FfiStatus};
 use elara::gc::default_alloc_fn;
 use elara::status::ElaraStatus;
 use elara::value::{ObjString, ObjType, Value};
@@ -412,6 +413,187 @@ fn ffi_native_functions_receive_zero_based_args_set_results_and_errors() {
         assert_eq!(gas.status, ElaraStatus::ErrGas);
         assert!(!elara::vm::is_catchable_status(gas.status));
     }
+    elara::elara_close(state);
+}
+
+static UD_FINALIZE_COUNT: AtomicUsize = AtomicUsize::new(0);
+static UD_FINALIZE_SIZE: AtomicUsize = AtomicUsize::new(0);
+static UD_FINALIZE_SUM: AtomicUsize = AtomicUsize::new(0);
+static UD_TRACE_COUNT: AtomicUsize = AtomicUsize::new(0);
+static UD_TRACE_CHILD: AtomicU64 = AtomicU64::new(0);
+
+#[repr(C)]
+struct ChildPayload {
+    child: Value,
+}
+
+unsafe extern "C" fn finalize_userdata(_state: *mut ElaraState, data: *mut c_void, size: usize) {
+    UD_FINALIZE_COUNT.fetch_add(1, Ordering::SeqCst);
+    UD_FINALIZE_SIZE.store(size, Ordering::SeqCst);
+    let bytes = unsafe { core::slice::from_raw_parts(data.cast::<u8>(), size) };
+    let sum: usize = bytes.iter().map(|byte| usize::from(*byte)).sum();
+    UD_FINALIZE_SUM.store(sum, Ordering::SeqCst);
+}
+
+unsafe extern "C" fn trace_userdata(state: *mut ElaraState, data: *mut c_void) {
+    UD_TRACE_COUNT.fetch_add(1, Ordering::SeqCst);
+    // SAFETY: `data` points to the ChildPayload stored in the userdata payload.
+    let child = unsafe { (*(data as *const ChildPayload)).child };
+    UD_TRACE_CHILD.store(child.0, Ordering::SeqCst);
+    elara::elara_gc_mark(state, child);
+}
+
+#[test]
+fn ffi_userdata_checks_tags_and_runs_finalizers_and_trace_marking() {
+    let state = elara::elara_open();
+    assert!(!state.is_null());
+
+    let trace_desc = ElaraUserdataDesc {
+        type_name: c"TraceBox".as_ptr(),
+        type_tag: 0x11,
+        finalize: None,
+        trace: Some(trace_userdata),
+    };
+    let mut trace_value = Value::NIL;
+    let trace_payload = elara::elara_new_userdata(
+        state,
+        size_of::<ChildPayload>(),
+        &trace_desc,
+        &mut trace_value,
+    );
+    assert!(!trace_payload.is_null());
+    assert!(elara::elara_is_userdata(state, trace_value));
+    assert_eq!(elara::elara_userdata(state, trace_value), trace_payload);
+    assert_eq!(
+        elara::elara_check_userdata(state, trace_value, 0x11),
+        trace_payload
+    );
+    assert!(elara::elara_check_userdata(state, trace_value, 0x22).is_null());
+    let initial_bytes = unsafe {
+        core::slice::from_raw_parts(trace_payload.cast::<u8>(), size_of::<ChildPayload>())
+    };
+    assert!(initial_bytes.iter().all(|byte| *byte == 0));
+
+    let child = elara::elara_new_array(state, 1);
+    let element = elara::elara_val_int(state, 99);
+    assert_eq!(
+        elara::elara_array_push(state, child, element),
+        FfiStatus::Ok
+    );
+    // SAFETY: `trace_payload` points to a payload of `size_of::<ChildPayload>()` zeroed bytes.
+    unsafe {
+        (trace_payload as *mut ChildPayload).write(ChildPayload { child });
+    }
+    elara::elara_gc_push_root(state, trace_value);
+    UD_TRACE_COUNT.store(0, Ordering::SeqCst);
+    UD_TRACE_CHILD.store(0, Ordering::SeqCst);
+    elara::elara_gc_collect(state);
+    assert!(UD_TRACE_COUNT.load(Ordering::SeqCst) > 0);
+    assert_eq!(UD_TRACE_CHILD.load(Ordering::SeqCst), child.0);
+    let mut got = Value::NIL;
+    assert_eq!(
+        elara::elara_array_get(state, child, 0, &mut got),
+        FfiStatus::Ok
+    );
+    assert_eq!(got, element);
+    elara::elara_gc_pop_roots(state, 1);
+    elara::elara_gc_collect(state);
+
+    UD_FINALIZE_COUNT.store(0, Ordering::SeqCst);
+    UD_FINALIZE_SIZE.store(0, Ordering::SeqCst);
+    UD_FINALIZE_SUM.store(0, Ordering::SeqCst);
+    let final_desc = ElaraUserdataDesc {
+        type_name: c"FinalBox".as_ptr(),
+        type_tag: 0x22,
+        finalize: Some(finalize_userdata),
+        trace: None,
+    };
+    let mut final_value = Value::NIL;
+    let final_payload = elara::elara_new_userdata(state, 8, &final_desc, &mut final_value);
+    assert!(!final_payload.is_null());
+    assert_eq!(
+        elara::elara_check_userdata(state, final_value, 0x22),
+        final_payload
+    );
+    // SAFETY: `final_payload` points to an 8-byte payload.
+    unsafe {
+        let bytes = core::slice::from_raw_parts_mut(final_payload.cast::<u8>(), 8);
+        bytes.copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
+    }
+    elara::elara_gc_collect(state);
+    assert_eq!(UD_FINALIZE_COUNT.load(Ordering::SeqCst), 1);
+    assert_eq!(UD_FINALIZE_SIZE.load(Ordering::SeqCst), 8);
+    assert_eq!(UD_FINALIZE_SUM.load(Ordering::SeqCst), 36);
+    elara::elara_gc_collect(state);
+    assert_eq!(UD_FINALIZE_COUNT.load(Ordering::SeqCst), 1);
+
+    let mut plain_value = Value::NIL;
+    let plain_payload = elara::elara_new_userdata(state, 0, null(), &mut plain_value);
+    assert!(!plain_payload.is_null());
+    assert!(elara::elara_is_userdata(state, plain_value));
+    assert_eq!(
+        elara::elara_check_userdata(state, plain_value, 0),
+        plain_payload
+    );
+    assert_eq!(elara::elara_userdata(state, plain_value), plain_payload);
+    assert!(elara::elara_check_userdata(state, Value::NIL, 0).is_null());
+    elara::elara_gc_collect(state);
+
+    elara::elara_set_pause_budget(state, 321);
+    assert_eq!(elara::elara_get_pause_budget(state), 321);
+    elara::elara_set_gas_limit(state, 5000);
+    assert_eq!(elara::elara_get_gas_remaining(state), 5000);
+    elara::elara_set_gas_limit(state, 0);
+    assert_eq!(elara::elara_get_gas_remaining(state), 0);
+
+    let live = elara::elara_new_array(state, 8);
+    elara::elara_gc_push_root(state, live);
+    elara::elara_gc_mark(state, live);
+    elara::elara_gc_collect(state);
+    assert!(elara::elara_get_bytes_allocated(state) > 0);
+    let mut steps = 0usize;
+    loop {
+        let running = elara::elara_gc_step(state, 0);
+        steps += 1;
+        if !running {
+            break;
+        }
+        assert!(steps < 10_000);
+    }
+    assert!(steps > 0);
+    elara::elara_gc_pop_roots(state, 999);
+
+    let current = elara::elara_get_bytes_allocated(state);
+    elara::elara_set_mem_limit(state, current.saturating_sub(1));
+    assert_eq!(elara::elara_get_bytes_allocated(state), current);
+    elara::elara_gc_push_root(state, live);
+    assert!(elara::elara_new_array(state, 64).is_nil());
+    elara::elara_set_mem_limit(state, 0);
+    elara::elara_gc_pop_roots(state, 1);
+    elara::elara_gc_collect(state);
+    elara::elara_close(state);
+}
+
+#[test]
+fn ffi_eval_call_resume_and_parse_preserve_values_across_gc_roots() {
+    let state = elara::elara_open();
+    assert!(!state.is_null());
+    let content = [b'k'; 96];
+    let rooted = elara::elara_val_string(state, content.as_ptr().cast(), content.len());
+    elara::elara_gc_push_root(state, rooted);
+    for _ in 0..8 {
+        let _temporary = elara::elara_val_string(state, content.as_ptr().cast(), content.len());
+    }
+    let bytes_with_root = elara::elara_get_bytes_allocated(state);
+    elara::elara_gc_collect(state);
+    let mut len = 0usize;
+    let rendered = elara::elara_to_string(state, rooted, &mut len);
+    assert!(!rendered.is_null());
+    let bytes = unsafe { core::slice::from_raw_parts(rendered.cast::<u8>(), len) };
+    assert_eq!(bytes, content);
+    elara::elara_gc_pop_roots(state, 1);
+    elara::elara_gc_collect(state);
+    assert!(elara::elara_get_bytes_allocated(state) < bytes_with_root);
     elara::elara_close(state);
 }
 

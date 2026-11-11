@@ -11,6 +11,9 @@ pub mod value;
 pub mod vm;
 
 pub use ffi::c_api::*;
-pub use ffi::state::{ElaraCallContext, ElaraConfig, ElaraNativeFn, ElaraState};
+pub use ffi::state::{
+    ElaraCallContext, ElaraConfig, ElaraFinalizer, ElaraNativeFn, ElaraState, ElaraTraceFn,
+    ElaraUserdataDesc,
+};
 
 pub const VERSION: &str = "1.0.0";
