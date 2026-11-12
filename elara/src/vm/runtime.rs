@@ -127,6 +127,7 @@ pub struct Vm<'a> {
     pub(crate) c_boundary_depth: u32,
     pub(crate) last_yield_dest: Option<u8>,
     pub(crate) suspended_execution: Option<SuspendedExecution>,
+    pub(crate) last_error_trace: Vec<crate::vm::CapturedTraceFrame>,
 }
 
 fn oom() -> RaisedError {
@@ -159,11 +160,16 @@ impl<'a> Vm<'a> {
             c_boundary_depth: 0,
             last_yield_dest: None,
             suspended_execution: None,
+            last_error_trace: Vec::new(),
         }
     }
 
     pub fn take_suspended_execution(&mut self) -> Option<SuspendedExecution> {
         self.suspended_execution.take()
+    }
+
+    pub fn take_error_trace(&mut self) -> Vec<crate::vm::CapturedTraceFrame> {
+        core::mem::take(&mut self.last_error_trace)
     }
 
     #[must_use]

@@ -23,6 +23,12 @@ fn c_string_argument(pointer: *const c_char) -> Option<String> {
 
 fn report_compile_error(state: *mut ElaraState, error: &CompileError) -> FfiStatus {
     let message = format!("{}:{}: {}", error.line, error.column, error.message);
+    if !state.is_null() {
+        // SAFETY: `state` is non-null and points to a live ElaraState.
+        unsafe {
+            (*state).clear_error_trace();
+        }
+    }
     set_status_error(state, error.status, &message)
 }
 
@@ -41,6 +47,7 @@ fn finish_execution(
                     *out_result = value;
                 }
             }
+            state_ref.mark_status_ok();
             FfiStatus::Ok
         }
         Err(error) if error.status == ElaraStatus::Yield => {
@@ -136,6 +143,7 @@ pub extern "C" fn elara_compile_to_bytecode(
             *out_buf = buffer.as_ptr();
             *out_len = bytes.len();
         }
+        state_ref.mark_status_ok();
         FfiStatus::Ok
     })
 }
@@ -190,6 +198,7 @@ pub extern "C" fn elara_load_bytecode(
                 unsafe {
                     *out_closure = closure;
                 }
+                state_ref.mark_status_ok();
                 FfiStatus::Ok
             }
             Err(error) => {
@@ -197,6 +206,7 @@ pub extern "C" fn elara_load_bytecode(
                 unsafe {
                     *out_closure = Value::NIL;
                 }
+                state_ref.clear_error_trace();
                 set_status_error(state, error.status, &error.message)
             }
         }

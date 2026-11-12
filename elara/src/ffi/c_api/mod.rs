@@ -9,12 +9,14 @@ use crate::ffi::state::{
 };
 use crate::status::ElaraStatus;
 
+mod debug;
 mod execution;
 mod gc;
 mod modules;
 mod natives;
 mod userdata;
 mod values;
+pub use debug::*;
 pub use execution::*;
 pub use gc::*;
 pub use modules::*;

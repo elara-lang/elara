@@ -32,6 +32,69 @@ pub type ElaraModuleLoaderFn = unsafe extern "C" fn(
 ) -> FfiStatus;
 pub type ElaraNativeModuleOpenFn =
     unsafe extern "C" fn(*mut ElaraState, *mut c_void, *mut Value) -> FfiStatus;
+pub type ElaraHookFn = unsafe extern "C" fn(*mut ElaraState, *const ElaraDebugEvent, *mut c_void);
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct ElaraDebugEvent {
+    pub event: u32,
+    pub source_name: *const c_char,
+    pub fn_name: *const c_char,
+    pub line: u32,
+    pub frame_depth: u32,
+    pub pc_offset: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct ElaraFrameInfo {
+    pub source_name: *const c_char,
+    pub line: u32,
+    pub num_params: u16,
+    pub num_locals: u16,
+    pub is_tail_call: u8,
+    pub is_native: u8,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct ElaraTraceEntry {
+    pub source_name: *const c_char,
+    pub fn_name: *const c_char,
+    pub line: u32,
+    pub pc: u32,
+    pub is_native: u8,
+    pub omitted_tail_calls: u8,
+}
+
+pub const ELARA_HOOK_CALL: u32 = 1 << 0;
+pub const ELARA_HOOK_RET: u32 = 1 << 1;
+pub const ELARA_HOOK_LINE: u32 = 1 << 2;
+pub const ELARA_HOOK_COUNT: u32 = 1 << 3;
+
+struct FfiHookData {
+    state: *mut ElaraState,
+    function: ElaraHookFn,
+    userdata: *mut c_void,
+}
+
+unsafe fn ffi_hook_bridge(_vm: &mut Vm<'_>, event: &crate::vm::DebugEvent, ud: *mut c_void) {
+    if ud.is_null() {
+        return;
+    }
+    // SAFETY: `ud` points to a live FfiHookData descriptor owned by the state.
+    let data = unsafe { &*(ud as *const FfiHookData) };
+    let host_event = ElaraDebugEvent {
+        event: event.event,
+        source_name: event.source_name.cast::<c_char>(),
+        fn_name: event.fn_name.cast::<c_char>(),
+        line: event.line,
+        frame_depth: event.frame_depth,
+        pc_offset: event.pc_offset,
+    };
+    // SAFETY: The host hook function and userdata are valid for this call.
+    unsafe { (data.function)(data.state, &host_event, data.userdata) };
+}
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -279,6 +342,13 @@ pub struct ElaraState {
     pub module_loader: Option<ElaraModuleLoaderFn>,
     pub module_loader_ud: *mut c_void,
     pub native_modules: BTreeMap<String, (ElaraNativeModuleOpenFn, *mut c_void)>,
+    pub active_vm: *mut c_void,
+    #[allow(clippy::vec_box)]
+    debug_hook_descriptors: Vec<Box<FfiHookData>>,
+    pub last_dap_snapshot: String,
+    trace_cache_entries: Vec<ElaraTraceEntry>,
+    trace_strings: Vec<CString>,
+    trace_cache_dirty: bool,
 }
 
 impl ElaraState {
@@ -479,6 +549,154 @@ impl ElaraState {
         result
     }
 
+    pub fn set_hook_bridge(
+        &mut self,
+        hook: Option<ElaraHookFn>,
+        userdata: *mut c_void,
+        mask: u32,
+        count_interval: u32,
+    ) {
+        let active = self.active_vm;
+        if let Some(function) = hook
+            && mask != 0
+        {
+            let descriptor = Box::new(FfiHookData {
+                state: self as *mut ElaraState,
+                function,
+                userdata,
+            });
+            let pointer = (&*descriptor as *const FfiHookData) as *mut c_void;
+            self.debug_hook_descriptors.push(descriptor);
+            self.debug
+                .set_hook(Some(ffi_hook_bridge), pointer, mask, count_interval);
+            if !active.is_null() {
+                // SAFETY: The active VM is alive while execution is in progress.
+                unsafe {
+                    (&mut *active.cast::<Vm<'static>>()).set_hook(
+                        Some(ffi_hook_bridge),
+                        pointer,
+                        mask,
+                        count_interval,
+                    );
+                }
+            }
+        } else {
+            self.debug.set_hook(None, null_mut(), 0, 0);
+            if !active.is_null() {
+                // SAFETY: The active VM is alive while execution is in progress.
+                unsafe {
+                    (&mut *active.cast::<Vm<'static>>()).set_hook(None, null_mut(), 0, 0);
+                }
+            }
+        }
+    }
+
+    pub fn mark_status_ok(&mut self) {
+        self.error.last_status = ElaraStatus::Ok;
+    }
+
+    pub fn clear_error_trace(&mut self) {
+        self.error.trace_count = 0;
+        self.error.trace_frames = [crate::vm::TraceEntry::EMPTY; crate::vm::ELARA_MAX_TRACE_FRAMES];
+        self.trace_cache_entries.clear();
+        self.trace_strings.clear();
+        self.trace_cache_dirty = true;
+    }
+
+    pub fn trace_entries(&mut self) -> &[ElaraTraceEntry] {
+        if self.trace_cache_dirty {
+            let mut entries = Vec::with_capacity(self.error.trace_count);
+            let mut strings = Vec::new();
+            for index in 0..self.error.trace_count {
+                let entry = self.error.trace_frames[index];
+                let source_name = if entry.source_name.is_null() {
+                    null()
+                } else {
+                    // SAFETY: Non-null trace source names point to live ObjString objects.
+                    let bytes = unsafe { (*entry.source_name).as_bytes() };
+                    let name = CString::new(bytes).unwrap_or_default();
+                    let pointer = name.as_ptr();
+                    strings.push(name);
+                    pointer
+                };
+                let fn_name = if entry.fn_name.is_null() || entry.fn_name_len == 0 {
+                    null()
+                } else {
+                    // SAFETY: `fn_name` points to `fn_name_len` bytes owned by the error state.
+                    let bytes = unsafe {
+                        core::slice::from_raw_parts(entry.fn_name, entry.fn_name_len as usize)
+                    };
+                    let name = CString::new(bytes).unwrap_or_default();
+                    let pointer = name.as_ptr();
+                    strings.push(name);
+                    pointer
+                };
+                entries.push(ElaraTraceEntry {
+                    source_name,
+                    fn_name,
+                    line: entry.line,
+                    pc: entry.pc,
+                    is_native: entry.is_native,
+                    omitted_tail_calls: entry.omitted_tail_calls,
+                });
+            }
+            self.trace_strings = strings;
+            self.trace_cache_entries = entries;
+            self.trace_cache_dirty = false;
+        }
+        &self.trace_cache_entries
+    }
+
+    pub fn record_vm_error(
+        &mut self,
+        error: &RaisedError,
+        frames: &[crate::vm::CapturedTraceFrame],
+    ) {
+        let mut entries = Vec::with_capacity(frames.len());
+        let mut strings = Vec::new();
+        for frame in frames {
+            let source_name = if frame.source_name.is_null() {
+                null()
+            } else {
+                // SAFETY: Non-null trace source names point to live ObjString objects.
+                let bytes = unsafe { (*frame.source_name).as_bytes() };
+                let name = CString::new(bytes).unwrap_or_default();
+                let pointer = name.as_ptr();
+                strings.push(name);
+                pointer
+            };
+            let fn_name = {
+                let name = CString::new(frame.fn_name.as_slice()).unwrap_or_default();
+                let pointer = name.as_ptr();
+                strings.push(name);
+                pointer
+            };
+            entries.push(ElaraTraceEntry {
+                source_name,
+                fn_name,
+                line: frame.line,
+                pc: frame.pc,
+                is_native: u8::from(frame.is_native),
+                omitted_tail_calls: frame.omitted_tail_calls,
+            });
+        }
+        self.trace_strings = strings;
+        self.trace_cache_entries = entries;
+        self.trace_cache_dirty = false;
+        let refs: Vec<crate::vm::ErrorFrame<'_>> = frames
+            .iter()
+            .map(|frame| crate::vm::ErrorFrame {
+                source_name: frame.source_name,
+                fn_name: &frame.fn_name,
+                is_native: frame.is_native,
+                omitted_tail_calls: frame.omitted_tail_calls,
+                line: frame.line,
+                pc: frame.pc,
+            })
+            .collect();
+        self.error.record_error(error.status, error.payload, &refs);
+    }
+
     pub fn last_error_message(&self) -> String {
         let bytes = if self.last_message.is_empty() {
             &[][..]
@@ -669,6 +887,12 @@ pub fn open_with_config_value(config: ElaraConfig) -> *mut ElaraState {
         module_loader: None,
         module_loader_ud: null_mut(),
         native_modules: BTreeMap::new(),
+        active_vm: null_mut(),
+        debug_hook_descriptors: Vec::new(),
+        last_dap_snapshot: String::new(),
+        trace_cache_entries: Vec::new(),
+        trace_strings: Vec::new(),
+        trace_cache_dirty: true,
     });
     let state = Box::into_raw(state);
     // SAFETY: `state` is a live ElaraState and its allocator holds the same ud

@@ -7,7 +7,7 @@ use crate::status::ElaraStatus;
 use crate::value::{ObjType, Value};
 use crate::vm::{
     FiberStatus, ModuleCache, ModuleError, RaisedError, RuntimeModuleLoader, SuspendedExecution,
-    Vm, load_bytecode,
+    Vm, format_dap_stack_trace, load_bytecode,
 };
 
 struct FfiRuntimeLoader {
@@ -59,6 +59,8 @@ impl ElaraState {
         vm.set_module_loader(Box::new(FfiRuntimeLoader {
             state: state_pointer,
         }));
+        let previous_active_vm = self.active_vm;
+        self.active_vm = (&mut vm as *mut Vm<'_>) as *mut core::ffi::c_void;
         let result = if let Some((callable, args)) = callable {
             vm.execute(callable, args)
         } else if let Some((suspended, resume_value)) = suspended {
@@ -66,11 +68,25 @@ impl ElaraState {
         } else {
             Ok(Value::NIL)
         };
+        let trace_frames = match &result {
+            Err(error) if error.status != ElaraStatus::Yield => {
+                let trace = vm.take_error_trace();
+                if trace.is_empty() {
+                    vm.capture_trace_frames()
+                } else {
+                    trace
+                }
+            }
+            _ => Vec::new(),
+        };
+        let dap_snapshot = format_dap_stack_trace(&vm);
+        self.active_vm = previous_active_vm;
         let suspended_out = vm.take_suspended_execution();
         self.gas_remaining = vm.gas_remaining;
         std::mem::swap(&mut vm.module_cache, &mut self.module_cache);
         std::mem::swap(&mut vm.debug, &mut self.debug);
         drop(vm);
+        self.last_dap_snapshot = dap_snapshot;
         match result {
             Ok(value) => {
                 self.suspended = None;
@@ -97,6 +113,7 @@ impl ElaraState {
                     self.current_fiber = self.root_fiber;
                 } else {
                     self.suspended = None;
+                    self.record_vm_error(&error, &trace_frames);
                     if !self.root_fiber.is_null() {
                         // SAFETY: The root fiber is allocated and owned by this state.
                         unsafe {

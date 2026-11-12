@@ -79,6 +79,16 @@ impl RaisedError {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct CapturedTraceFrame {
+    pub source_name: *mut ObjString,
+    pub fn_name: Vec<u8>,
+    pub is_native: bool,
+    pub omitted_tail_calls: u8,
+    pub line: u32,
+    pub pc: u32,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct ErrorFrame<'a> {
     pub source_name: *mut ObjString,

@@ -19,8 +19,8 @@ pub use debug::{
     FnCounter, FrameInfo, HookFn, format_dap_stack_trace,
 };
 pub use error::{
-    ELARA_MAX_TRACE_FRAMES, ErrorFrame, ErrorState, RaisedError, TraceEntry, is_catchable_status,
-    skips_defer_hooks,
+    CapturedTraceFrame, ELARA_MAX_TRACE_FRAMES, ErrorFrame, ErrorState, RaisedError, TraceEntry,
+    is_catchable_status, skips_defer_hooks,
 };
 pub use fiber::{
     CallFrame, ELARA_INITIAL_FRAME_CAPACITY, ELARA_MAX_CALL_DEPTH, ELARA_MAX_STACK_SLOTS,
