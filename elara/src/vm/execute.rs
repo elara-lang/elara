@@ -173,7 +173,93 @@ fn resolve_call_args(
 
 impl<'a> Vm<'a> {
     pub fn execute(&mut self, callee: Value, args: &[Value]) -> Result<Value, RaisedError> {
+        self.suspended_execution = None;
+        self.last_yield_dest = None;
         self.call_value(callee, args)
+    }
+
+    pub fn resume_suspended(
+        &mut self,
+        suspended: crate::vm::SuspendedExecution,
+        resume_value: Value,
+    ) -> Result<Value, RaisedError> {
+        self.suspended_execution = None;
+        self.last_yield_dest = None;
+        let closure = suspended.closure;
+        if closure.is_null() {
+            return Err(RaisedError::runtime(
+                "Invalid suspended closure",
+                Value::NIL,
+            ));
+        }
+        // SAFETY: `closure` is a live ObjClosure from the suspension.
+        let proto = unsafe { (*closure).proto };
+        if proto.is_null() {
+            return Err(RaisedError::runtime("Closure has no prototype", Value::NIL));
+        }
+        let mut regs = suspended.regs;
+        let resume_reg = suspended.resume_reg as usize;
+        let Some(slot) = regs.get_mut(resume_reg) else {
+            return Err(RaisedError::runtime("Register out of bounds", Value::NIL));
+        };
+        *slot = resume_value;
+        let frame_id = self.next_frame_id;
+        self.next_frame_id += 1;
+        let frame_open_top = self.open_top;
+        self.open_top = 0;
+        self.frames.push(ActiveFrame {
+            id: frame_id,
+            regs: regs.as_mut_ptr(),
+            reg_count: regs.len(),
+            closure,
+            open_top: frame_open_top,
+            pc: suspended.next_pc,
+            line: 0,
+            is_tail_call: false,
+        });
+        self.max_frame_depth = self.max_frame_depth.max(self.frames.len());
+        self.profile_call(proto);
+        self.debug.last_line = 0;
+        self.fire_call_hook(proto);
+        let result = self.run_loop(
+            proto,
+            closure,
+            frame_id,
+            &mut regs,
+            &suspended.varargs,
+            suspended.next_pc,
+        );
+        if let Err(error) = &result
+            && error.status == ElaraStatus::Yield
+            && self.frames.len() == 1
+        {
+            let pc = self.frames.last().map(|frame| frame.pc).unwrap_or(0);
+            let resume_reg = self.last_yield_dest.unwrap_or(0);
+            self.suspended_execution = Some(crate::vm::SuspendedExecution {
+                closure,
+                regs: regs.clone(),
+                varargs: suspended.varargs,
+                next_pc: pc + 1,
+                resume_reg,
+            });
+        }
+        self.close_frame_upvalues(frame_id);
+        self.iterators.retain(|(frame, _), _| *frame != frame_id);
+        if result.is_err() {
+            let (line, pc) = self
+                .frames
+                .last()
+                .map(|frame| (frame.line, frame.pc))
+                .unwrap_or((0, 0));
+            self.fire_ret_hook(proto, line, pc);
+        }
+        self.frames.pop();
+        self.open_top = frame_open_top;
+        match result {
+            Ok(RunOutcome::Return(value)) => Ok(value),
+            Ok(RunOutcome::TailCall { callee, args }) => self.call_value(callee, &args),
+            Err(error) => Err(error),
+        }
     }
 
     pub(crate) fn call_value(
@@ -282,7 +368,21 @@ impl<'a> Vm<'a> {
             self.profile_call(proto);
             self.debug.last_line = 0;
             self.fire_call_hook(proto);
-            let result = self.run_loop(proto, current_closure, frame_id, &mut regs, &varargs);
+            let result = self.run_loop(proto, current_closure, frame_id, &mut regs, &varargs, 0);
+            if let Err(error) = &result
+                && error.status == ElaraStatus::Yield
+                && self.frames.len() == 1
+            {
+                let pc = self.frames.last().map(|frame| frame.pc).unwrap_or(0);
+                let resume_reg = self.last_yield_dest.unwrap_or(0);
+                self.suspended_execution = Some(crate::vm::SuspendedExecution {
+                    closure: current_closure,
+                    regs: regs.clone(),
+                    varargs: varargs.clone(),
+                    next_pc: pc + 1,
+                    resume_reg,
+                });
+            }
             self.close_frame_upvalues(frame_id);
             self.iterators.retain(|(frame, _), _| *frame != frame_id);
             if result.is_err() {
@@ -338,12 +438,13 @@ impl<'a> Vm<'a> {
         frame_id: u64,
         regs: &mut [Value],
         varargs: &[Value],
+        initial_pc: usize,
     ) -> Result<RunOutcome, RaisedError> {
         // SAFETY: `proto` is a live prototype with `code_count` instructions.
         let code_count = unsafe { (*proto).code_count as usize };
         // SAFETY: `code` points to `code_count` instructions.
         let code = unsafe { (*proto).code };
-        let mut pc = 0usize;
+        let mut pc = initial_pc;
         loop {
             if pc >= code_count {
                 return Err(self.runtime_error("Function ended without return"));
@@ -837,6 +938,7 @@ impl<'a> Vm<'a> {
                         return Err(self.runtime_error("Cannot yield across C-FFI call boundary"));
                     }
                     let value = if b != 0 { reg(regs, a)? } else { Value::NIL };
+                    self.last_yield_dest = Some(a);
                     return Err(RaisedError::at(
                         ElaraStatus::Yield,
                         "Execution yielded",

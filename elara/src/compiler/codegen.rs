@@ -48,7 +48,7 @@ pub fn emit_control_flow_function(
         builder.num_params = function.fixed_params;
     }
     builder.is_vararg = function.variadic;
-    builder.max_stack_size = function.register_count.max(1);
+    builder.max_stack_size = 255;
     let span = Span {
         start: 0,
         end: 0,

@@ -100,6 +100,14 @@ pub(super) struct ActiveFrame {
     pub is_tail_call: bool,
 }
 
+pub struct SuspendedExecution {
+    pub closure: *mut ObjClosure,
+    pub regs: Vec<Value>,
+    pub varargs: Vec<Value>,
+    pub next_pc: usize,
+    pub resume_reg: u8,
+}
+
 pub struct Vm<'a> {
     pub alloc: &'a mut GcAllocator,
     pub all_objects: &'a mut *mut GcHeader,
@@ -117,6 +125,8 @@ pub struct Vm<'a> {
     pub(super) next_frame_id: u64,
     pub(super) max_frame_depth: usize,
     pub(crate) c_boundary_depth: u32,
+    pub(crate) last_yield_dest: Option<u8>,
+    pub(crate) suspended_execution: Option<SuspendedExecution>,
 }
 
 fn oom() -> RaisedError {
@@ -147,7 +157,13 @@ impl<'a> Vm<'a> {
             next_frame_id: 0,
             max_frame_depth: 0,
             c_boundary_depth: 0,
+            last_yield_dest: None,
+            suspended_execution: None,
         }
+    }
+
+    pub fn take_suspended_execution(&mut self) -> Option<SuspendedExecution> {
+        self.suspended_execution.take()
     }
 
     #[must_use]

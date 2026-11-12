@@ -115,6 +115,15 @@ impl ModuleCache {
         self.entries.get(&key).copied()
     }
 
+    #[must_use]
+    pub fn gc_values(&self) -> Vec<Value> {
+        self.entries
+            .values()
+            .chain(self.intrinsics.values())
+            .copied()
+            .collect()
+    }
+
     pub fn op_import(
         &mut self,
         specifier: &str,

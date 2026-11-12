@@ -38,7 +38,7 @@ pub use prelude::{
     PRELUDE_ENTRIES, PRELUDE_NAMES, PreludeBinding, PreludeContext, PreludeEntry, PreludeEntryKind,
     PreludeInvoker, PreludeRegistry, PreludeRuntime,
 };
-pub use runtime::{NativeCall, ObjClosure, ObjNativeFn, Vm};
+pub use runtime::{NativeCall, ObjClosure, ObjNativeFn, SuspendedExecution, Vm};
 pub use upvalue::ObjUpvalue;
 pub use verify::{
     LoadError, VerifiedBytecode, VerifyError, load_bytecode, verify_and_decode, verify_module,

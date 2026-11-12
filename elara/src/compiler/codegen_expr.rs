@@ -376,7 +376,7 @@ pub fn emit_function_sequences(
 ) -> Result<*mut ObjProto, CompileError> {
     let mut builder = ProtoBuilder::new("module");
     builder.flags = PROTO_FLAG_MODULE;
-    builder.max_stack_size = compiled.register_count.max(1);
+    builder.max_stack_size = 255;
     let span = Span {
         start: 0,
         end: 0,
