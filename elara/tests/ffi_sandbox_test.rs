@@ -1268,6 +1268,100 @@ fn gas_exhaustion_bypasses_pcall_and_skips_defer_hooks() {
 }
 
 #[test]
+fn mem_limit_triggers_emergency_gc_then_err_oom_gracefully() {
+    let state = elara::elara_open();
+    assert!(!state.is_null());
+
+    let mut garbage = Vec::new();
+    for _ in 0..16 {
+        let array = elara::elara_new_array(state, 16);
+        assert!(!array.is_nil());
+        garbage.push(array);
+    }
+    let garbage_bytes = elara::elara_get_bytes_allocated(state);
+
+    let mut active_builder = ProtoBuilder::new("allocate_two");
+    active_builder.max_stack_size = 4;
+    active_builder.emit(
+        Instruction::make_abc(elara::compiler::OP_NEWARRAY, 0, 16, 0),
+        1,
+    );
+    active_builder.emit(
+        Instruction::make_abc(elara::compiler::OP_NEWARRAY, 1, 16, 0),
+        2,
+    );
+    active_builder.emit(Instruction::make_abc(OP_RETURN, 0, 1, 0), 3);
+    let allocate_two = build_test_closure(state, active_builder);
+
+    elara::elara_set_mem_limit(state, garbage_bytes + 200);
+    let mut allocated = Value::NIL;
+    assert_eq!(
+        elara::elara_call(state, allocate_two, null(), 0, &mut allocated),
+        FfiStatus::Ok
+    );
+    assert!(elara::elara_is_array(state, allocated));
+    assert_eq!(elara::elara_array_len(state, allocated), 0);
+    assert!(elara::elara_get_bytes_allocated(state) < garbage_bytes + 200);
+
+    let rooted = elara::elara_new_array(state, 64);
+    assert!(!rooted.is_nil());
+    elara::elara_gc_push_root(state, rooted);
+    let mut child_builder = ProtoBuilder::new("allocate_child");
+    child_builder.max_stack_size = 2;
+    child_builder.emit(
+        Instruction::make_abc(elara::compiler::OP_NEWARRAY, 0, 32, 0),
+        1,
+    );
+    child_builder.emit(Instruction::make_abc(OP_RETURN, 0, 1, 0), 2);
+    let allocate_child = build_test_closure(state, child_builder);
+    let mut pcall_builder = ProtoBuilder::new("oom_pcall_wrapper");
+    pcall_builder.num_params = 1;
+    pcall_builder.max_stack_size = 2;
+    pcall_builder.emit(Instruction::make_abc(OP_PCALL, 0, 1, 0), 1);
+    pcall_builder.emit(Instruction::make_abc(OP_RETURN, 0, 1, 0), 2);
+    let oom_wrapper = build_test_closure(state, pcall_builder);
+    elara::elara_gc_push_root(state, allocate_child);
+    elara::elara_gc_push_root(state, oom_wrapper);
+
+    elara::elara_gc_collect(state);
+    let tight_limit = elara::elara_get_bytes_allocated(state);
+    elara::elara_set_mem_limit(state, tight_limit);
+    assert_eq!(elara::elara_get_bytes_allocated(state), tight_limit);
+    let mut failed = Value::NIL;
+    let child_args = [allocate_child];
+    let oom_status = elara::elara_call(state, oom_wrapper, child_args.as_ptr(), 1, &mut failed);
+    assert_eq!(oom_status, FfiStatus::ErrOom, "{}", unsafe {
+        (*state).last_error_message()
+    });
+    assert_eq!(elara::elara_last_status(state), FfiStatus::ErrOom);
+    assert_eq!(
+        unsafe { CStr::from_ptr(elara::elara_last_error(state)) }.to_bytes(),
+        b"Out of memory"
+    );
+    assert!(failed.is_nil());
+    assert!(elara::elara_get_trace(state, null_mut(), 0) >= 1);
+    assert!(elara::elara_get_bytes_allocated(state) <= tight_limit);
+    assert!(elara::elara_new_array(state, 64).is_nil());
+    assert_eq!(elara::elara_last_status(state), FfiStatus::ErrOom);
+
+    elara::elara_set_mem_limit(state, 0);
+    let mut ok_builder = ProtoBuilder::new("recovered");
+    ok_builder.max_stack_size = 2;
+    ok_builder.emit(Instruction::make_asbx(OP_LOADI, 0, 11), 1);
+    ok_builder.emit(Instruction::make_abc(OP_RETURN, 0, 1, 0), 2);
+    let recovered = build_test_closure(state, ok_builder);
+    let mut result = Value::NIL;
+    assert_eq!(
+        elara::elara_call(state, recovered, null(), 0, &mut result),
+        FfiStatus::Ok
+    );
+    assert_eq!(result.to_i64(), Some(11));
+    assert!(!elara::elara_new_array(state, 8).is_nil());
+    elara::elara_gc_collect(state);
+    elara::elara_close(state);
+}
+
+#[test]
 fn ffi_close_frees_everything_and_handles_null_safely() {
     reset_counters();
     elara::elara_close(null_mut());

@@ -517,6 +517,11 @@ impl ElaraState {
             roots.extend_from_slice(&suspended.regs);
             roots.extend_from_slice(&suspended.varargs);
         }
+        if !self.active_vm.is_null() {
+            // SAFETY: The active VM is alive while execution is in progress.
+            let vm = unsafe { &*self.active_vm.cast::<Vm<'static>>() };
+            roots.extend(vm.gc_root_values());
+        }
         roots.extend(self.module_cache.gc_values());
         if !self.active_context.is_null() {
             // SAFETY: The active context lives for the enclosing native call.
