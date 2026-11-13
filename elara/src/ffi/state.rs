@@ -78,12 +78,17 @@ struct FfiHookData {
     userdata: *mut c_void,
 }
 
-unsafe fn ffi_hook_bridge(_vm: &mut Vm<'_>, event: &crate::vm::DebugEvent, ud: *mut c_void) {
+unsafe fn ffi_hook_bridge(vm: &mut Vm<'_>, event: &crate::vm::DebugEvent, ud: *mut c_void) {
     if ud.is_null() {
         return;
     }
     // SAFETY: `ud` points to a live FfiHookData descriptor owned by the state.
     let data = unsafe { &*(ud as *const FfiHookData) };
+    // SAFETY: The state pointer belongs to the running FFI state.
+    unsafe {
+        (*data.state).gas_limit = vm.gas_limit;
+        (*data.state).gas_remaining = vm.gas_remaining;
+    }
     let host_event = ElaraDebugEvent {
         event: event.event,
         source_name: event.source_name.cast::<c_char>(),
@@ -94,6 +99,11 @@ unsafe fn ffi_hook_bridge(_vm: &mut Vm<'_>, event: &crate::vm::DebugEvent, ud: *
     };
     // SAFETY: The host hook function and userdata are valid for this call.
     unsafe { (data.function)(data.state, &host_event, data.userdata) };
+    // SAFETY: The state pointer belongs to the running FFI state.
+    unsafe {
+        vm.gas_limit = (*data.state).gas_limit;
+        vm.gas_remaining = (*data.state).gas_remaining;
+    }
 }
 
 #[repr(C)]
@@ -230,8 +240,18 @@ fn ffi_native_trampoline(
         (*state).active_context = &mut context;
     }
     vm.c_boundary_depth = vm.c_boundary_depth.saturating_add(1);
+    // SAFETY: `state` is live; sync fuel at the native callback boundary.
+    unsafe {
+        (*state).gas_limit = vm.gas_limit;
+        (*state).gas_remaining = vm.gas_remaining;
+    }
     // SAFETY: The host function pointer and context are valid for this call.
     let status = unsafe { (descriptor.function)(state, &mut context) };
+    // SAFETY: `state` is live; propagate any host limit changes back to the VM.
+    unsafe {
+        vm.gas_limit = (*state).gas_limit;
+        vm.gas_remaining = (*state).gas_remaining;
+    }
     vm.c_boundary_depth = vm.c_boundary_depth.saturating_sub(1);
     let context_error = context.error_payload.take();
     // SAFETY: `state` is live; restore the previous call scope state.

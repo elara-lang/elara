@@ -126,6 +126,12 @@ pub extern "C" fn elara_set_gas_limit(state: *mut ElaraState, gas: u64) {
         unsafe {
             (*state).gas_limit = gas;
             (*state).gas_remaining = gas;
+            let active_vm = (*state).active_vm;
+            if !active_vm.is_null() {
+                let vm = &mut *active_vm.cast::<crate::vm::Vm<'static>>();
+                vm.gas_limit = gas;
+                vm.gas_remaining = gas;
+            }
         }
     });
 }
