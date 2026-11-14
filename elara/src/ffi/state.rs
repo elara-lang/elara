@@ -14,9 +14,8 @@ use crate::value::{
     ObjUserdata, UserdataDescriptor, Value, tostring_metamethod, val_from_i64,
 };
 use crate::vm::{
-    DebugState, ELARA_CAP_SAFE_DEFAULT, ELARA_CAP_STDIO, ELARA_CAP_SYS_ENV, ErrorState,
-    FiberStatus, ModuleCache, ObjFiber, ObjNativeFn, PreludeContext, PreludeRuntime, RaisedError,
-    SuspendedExecution, Vm,
+    DebugState, ELARA_CAP_EMBEDDED_DEFAULT, ErrorState, FiberStatus, ModuleCache, ObjFiber,
+    ObjNativeFn, PreludeContext, PreludeRuntime, RaisedError, SuspendedExecution, Vm,
 };
 
 pub type ElaraNativeFn = unsafe extern "C" fn(*mut ElaraState, *mut ElaraCallContext) -> FfiStatus;
@@ -327,7 +326,7 @@ pub fn default_config() -> ElaraConfig {
         mem_limit_bytes: 0,
         gas_limit: 0,
         pause_budget_us: ELARA_DEFAULT_PAUSE_BUDGET_US,
-        capabilities: ELARA_CAP_SAFE_DEFAULT | ELARA_CAP_STDIO | ELARA_CAP_SYS_ENV,
+        capabilities: ELARA_CAP_EMBEDDED_DEFAULT,
         hash_seed: ELARA_DEFAULT_HASH_SEED,
     }
 }
