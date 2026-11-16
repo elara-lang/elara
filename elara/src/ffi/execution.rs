@@ -1,7 +1,7 @@
 use std::ffi::CString;
 use std::path::PathBuf;
 
-use crate::ffi::compile::compile_loaded_closure;
+use crate::ffi::compile::{compile_loaded_closure, validate_module_path};
 use crate::ffi::state::ElaraState;
 use crate::status::ElaraStatus;
 use crate::value::{ObjType, Value};
@@ -183,6 +183,7 @@ impl ElaraState {
     }
 
     fn load_runtime_module(&mut self, key: &str) -> Result<Value, ModuleError> {
+        validate_module_path(key).map_err(|(status, message)| ModuleError { status, message })?;
         if let Some((open, ud)) = self.native_modules.get(key).copied() {
             let mut exports = Value::NIL;
             // SAFETY: The opener pointer belongs to the host and the exports slot is valid.

@@ -1515,6 +1515,199 @@ fn sys_telemetry_and_fiber_gc_modules_bypass_capability_bits() {
     assert_eq!(gas.to_i64(), Some(4));
 }
 
+static NATIVE_OPEN_CALLS: AtomicUsize = AtomicUsize::new(0);
+static NATIVE_OPEN_UD: AtomicUsize = AtomicUsize::new(0);
+static HOST_LOADER_CALLS: AtomicUsize = AtomicUsize::new(0);
+static HOST_LOADER_UD: AtomicUsize = AtomicUsize::new(0);
+static HOST_LOADER_KEY_OK: AtomicBool = AtomicBool::new(false);
+static HOST_LOADER_SOURCE: &[u8] = b"export const X = 1\n";
+
+unsafe extern "C" fn native_module_open(
+    state: *mut ElaraState,
+    ud: *mut c_void,
+    out_exports: *mut Value,
+) -> FfiStatus {
+    NATIVE_OPEN_CALLS.fetch_add(1, Ordering::SeqCst);
+    NATIVE_OPEN_UD.store(ud as usize, Ordering::SeqCst);
+    let table = elara::elara_new_table(state);
+    // SAFETY: The runtime passes a valid out pointer.
+    unsafe {
+        *out_exports = table;
+    }
+    if elara::elara_is_table(state, table) {
+        FfiStatus::Ok
+    } else {
+        FfiStatus::ErrOom
+    }
+}
+
+unsafe extern "C" fn host_module_loader(
+    _state: *mut ElaraState,
+    specifier: *const c_char,
+    out_bytes: *mut *const u8,
+    out_len: *mut usize,
+    out_is_bytecode: *mut bool,
+    ud: *mut c_void,
+) -> FfiStatus {
+    HOST_LOADER_CALLS.fetch_add(1, Ordering::SeqCst);
+    HOST_LOADER_UD.store(ud as usize, Ordering::SeqCst);
+    // SAFETY: The runtime passes a valid normalized specifier string.
+    let specifier = unsafe { CStr::from_ptr(specifier) };
+    if specifier.to_bytes() == b"host_mod" {
+        HOST_LOADER_KEY_OK.store(true, Ordering::SeqCst);
+        // SAFETY: The output pointers are valid for this callback.
+        unsafe {
+            *out_bytes = HOST_LOADER_SOURCE.as_ptr();
+            *out_len = HOST_LOADER_SOURCE.len();
+            *out_is_bytecode = false;
+        }
+    } else {
+        // SAFETY: The output pointers are valid for this callback.
+        unsafe {
+            *out_bytes = null();
+            *out_len = 0;
+            *out_is_bytecode = false;
+        }
+    }
+    FfiStatus::Ok
+}
+
+#[test]
+fn sandbox_skips_filesystem_and_native_candidates_as_module_not_found() {
+    let directory =
+        std::env::temp_dir().join(format!("elara_ffi_sandbox_iso_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(&directory).unwrap();
+    std::fs::write(directory.join("fs_only.ela"), b"export const X = 1\n").unwrap();
+    std::fs::write(directory.join("native_only.so"), b"not an ELF").unwrap();
+    let directory_c = CString::new(directory.to_string_lossy().as_ref()).unwrap();
+    let module_name = CString::new("sandbox_iso").unwrap();
+
+    let mut config = elara::elara_default_config();
+    config.capabilities = ELARA_CAP_SAFE_DEFAULT;
+    let state = elara::elara_open_with_config(&config);
+    assert!(!state.is_null());
+    assert_eq!(
+        elara::elara_add_module_search_dir(state, directory_c.as_ptr()),
+        FfiStatus::Ok
+    );
+    for key in ["fs_only", "native_only"] {
+        let source = CString::new(format!("import \"{key}\" as m\n")).unwrap();
+        let mut result = Value::NIL;
+        assert_eq!(
+            elara::elara_eval(state, module_name.as_ptr(), source.as_ptr(), &mut result),
+            FfiStatus::ErrModule
+        );
+        let error = unsafe { CStr::from_ptr(elara::elara_last_error(state)) }
+            .to_string_lossy()
+            .into_owned();
+        assert!(
+            error.contains(&format!("Module not found: '{key}'")),
+            "{error}"
+        );
+    }
+    elara::elara_close(state);
+
+    config.capabilities = ELARA_CAP_SAFE_DEFAULT | ELARA_CAP_SYS_ENV;
+    let state = elara::elara_open_with_config(&config);
+    assert!(!state.is_null());
+    assert_eq!(
+        elara::elara_add_module_search_dir(state, directory_c.as_ptr()),
+        FfiStatus::Ok
+    );
+    let source = CString::new("import \"fs_only\" as m\n").unwrap();
+    let mut result = Value::NIL;
+    assert_eq!(
+        elara::elara_eval(state, module_name.as_ptr(), source.as_ptr(), &mut result),
+        FfiStatus::Ok
+    );
+    let native_source = CString::new("import \"native_only\" as m\n").unwrap();
+    assert_eq!(
+        elara::elara_eval(
+            state,
+            module_name.as_ptr(),
+            native_source.as_ptr(),
+            &mut result
+        ),
+        FfiStatus::ErrModule
+    );
+    let error = unsafe { CStr::from_ptr(elara::elara_last_error(state)) }
+        .to_string_lossy()
+        .into_owned();
+    assert!(error.contains("Module not found: 'native_only'"), "{error}");
+
+    for (specifier, expected) in [
+        ("../escape", "Module path traversal rejected"),
+        ("/absolute", "Module path is absolute: '/absolute'"),
+        ("bad\\path", "Module path traversal rejected"),
+    ] {
+        let escaped = specifier.replace('\\', "\\\\");
+        let source = CString::new(format!("import \"{escaped}\" as m\n")).unwrap();
+        let mut result = Value::NIL;
+        assert_eq!(
+            elara::elara_eval(state, module_name.as_ptr(), source.as_ptr(), &mut result),
+            FfiStatus::ErrModule
+        );
+        let error = unsafe { CStr::from_ptr(elara::elara_last_error(state)) }
+            .to_string_lossy()
+            .into_owned();
+        assert!(error.contains(expected), "{specifier}: {error}");
+    }
+    elara::elara_close(state);
+    let _ = std::fs::remove_dir_all(&directory);
+}
+
+#[test]
+fn host_registered_native_and_loader_work_without_native_capability() {
+    NATIVE_OPEN_CALLS.store(0, Ordering::SeqCst);
+    HOST_LOADER_CALLS.store(0, Ordering::SeqCst);
+    HOST_LOADER_KEY_OK.store(false, Ordering::SeqCst);
+    let mut config = elara::elara_default_config();
+    config.capabilities = 0;
+    let state = elara::elara_open_with_config(&config);
+    assert!(!state.is_null());
+    let native_name = CString::new("native_mod.ela").unwrap();
+    let native_ud = 0x1111usize as *mut c_void;
+    elara::elara_register_native_module(
+        state,
+        native_name.as_ptr(),
+        Some(native_module_open),
+        native_ud,
+    );
+    let loader_ud = 0x2222usize as *mut c_void;
+    elara::elara_set_module_loader(state, Some(host_module_loader), loader_ud);
+    let module_name = CString::new("host_imports").unwrap();
+
+    let native_source = CString::new("import \"native_mod\" as m\n").unwrap();
+    let mut result = Value::NIL;
+    assert_eq!(
+        elara::elara_eval(
+            state,
+            module_name.as_ptr(),
+            native_source.as_ptr(),
+            &mut result
+        ),
+        FfiStatus::Ok
+    );
+    assert!(NATIVE_OPEN_CALLS.load(Ordering::SeqCst) >= 1);
+    assert_eq!(NATIVE_OPEN_UD.load(Ordering::SeqCst), native_ud as usize);
+
+    let host_source = CString::new("import \"host_mod\" as m\n").unwrap();
+    assert_eq!(
+        elara::elara_eval(
+            state,
+            module_name.as_ptr(),
+            host_source.as_ptr(),
+            &mut result
+        ),
+        FfiStatus::Ok
+    );
+    assert!(HOST_LOADER_CALLS.load(Ordering::SeqCst) >= 1);
+    assert!(HOST_LOADER_KEY_OK.load(Ordering::SeqCst));
+    assert_eq!(HOST_LOADER_UD.load(Ordering::SeqCst), loader_ud as usize);
+    elara::elara_close(state);
+}
+
 #[test]
 fn ffi_close_frees_everything_and_handles_null_safely() {
     reset_counters();
