@@ -1,6 +1,7 @@
 use std::ffi::CString;
 use std::path::{Path, PathBuf};
 
+use crate::compiler::{LoadFrame, parent_logical_key};
 use crate::ffi::compile::{compile_loaded_closure, validate_module_path};
 use crate::ffi::state::ElaraState;
 use crate::status::ElaraStatus;
@@ -15,10 +16,10 @@ struct FfiRuntimeLoader {
 }
 
 impl RuntimeModuleLoader for FfiRuntimeLoader {
-    fn load(&mut self, key: &str, _cache: &mut ModuleCache) -> Result<Value, ModuleError> {
+    fn load(&mut self, key: &str, cache: &mut ModuleCache) -> Result<Value, ModuleError> {
         // SAFETY: The state pointer is valid for the duration of execution.
         let state = unsafe { &mut *self.state };
-        state.load_runtime_module(key)
+        state.load_runtime_module(key, cache)
     }
 }
 
@@ -26,6 +27,14 @@ fn candidate_path(base: &Path, suffix: &str) -> PathBuf {
     let mut path = base.as_os_str().to_os_string();
     path.push(suffix);
     PathBuf::from(path)
+}
+
+impl ElaraState {
+    fn logical_module_frame(&self, key: &str) -> Option<LoadFrame> {
+        self.module_anchor
+            .as_ref()
+            .map(|anchor| LoadFrame::new(anchor.clone(), parent_logical_key(key)))
+    }
 }
 
 fn module_error_payload_text(value: Value) -> String {
@@ -141,6 +150,52 @@ impl ElaraState {
         self.execute_inner(Some((callable, args)), None)
     }
 
+    fn execute_module_with_cache(
+        &mut self,
+        callable: Value,
+        args: &[Value],
+        cache: &mut ModuleCache,
+    ) -> Result<Value, RaisedError> {
+        let state_pointer = self as *mut ElaraState;
+        self.current_fiber = self.root_fiber;
+        if !self.root_fiber.is_null() {
+            // SAFETY: The root fiber is allocated and owned by this state.
+            unsafe {
+                (*self.root_fiber).status = FiberStatus::Running;
+            }
+        }
+        let mut vm = Vm::new(
+            &mut self.alloc,
+            &mut self.all_objects,
+            &mut self.pool,
+            self.gc_color,
+        );
+        vm.gas_limit = self.gas_limit;
+        vm.gas_remaining = self.gas_remaining;
+        vm.module_cache_mut().set_capabilities(self.capabilities);
+        std::mem::swap(&mut vm.module_cache, cache);
+        vm.set_module_loader(Box::new(FfiRuntimeLoader {
+            state: state_pointer,
+        }));
+        let previous_active_vm = self.active_vm;
+        self.active_vm = (&mut vm as *mut Vm<'_>) as *mut core::ffi::c_void;
+        let result = vm.execute(callable, args);
+        let dap_snapshot = format_dap_stack_trace(&vm);
+        self.active_vm = previous_active_vm;
+        self.gas_remaining = vm.gas_remaining;
+        std::mem::swap(&mut vm.module_cache, cache);
+        drop(vm);
+        self.last_dap_snapshot = dap_snapshot;
+        if !self.root_fiber.is_null() {
+            // SAFETY: The root fiber is allocated and owned by this state.
+            unsafe {
+                (*self.root_fiber).status = FiberStatus::Running;
+            }
+        }
+        self.current_fiber = self.root_fiber;
+        result
+    }
+
     pub fn resume_suspended_value(
         &mut self,
         suspended: SuspendedExecution,
@@ -154,6 +209,8 @@ impl ElaraState {
         key: &str,
         bytes: &[u8],
         is_bytecode: bool,
+        frame: Option<LoadFrame>,
+        cache: &mut ModuleCache,
     ) -> Result<Value, ModuleError> {
         let closure = if is_bytecode {
             load_bytecode(
@@ -169,17 +226,25 @@ impl ElaraState {
             })?
         } else {
             let source = String::from_utf8_lossy(bytes);
-            compile_loaded_closure(self, key, &source).map_err(|error| ModuleError {
-                status: error.status,
-                message: error.message,
+            compile_loaded_closure(self, key, &source, frame.clone()).map_err(|error| {
+                ModuleError {
+                    status: error.status,
+                    message: error.message,
+                }
             })?
         };
-        let exports = self
-            .execute_callable_value(closure, &[])
-            .map_err(|error| ModuleError {
-                status: error.status,
-                message: error.message,
-            })?;
+        let pushed = frame.is_some();
+        if let Some(frame) = frame {
+            self.module_frames.push(frame);
+        }
+        let result = self.execute_module_with_cache(closure, &[], cache);
+        if pushed {
+            self.module_frames.pop();
+        }
+        let exports = result.map_err(|error| ModuleError {
+            status: error.status,
+            message: error.message,
+        })?;
         if !exports.is_obj_type(ObjType::Table) {
             return Err(ModuleError::module(
                 "Module did not return an exports table",
@@ -188,12 +253,24 @@ impl ElaraState {
         Ok(exports)
     }
 
-    fn load_runtime_module(&mut self, key: &str) -> Result<Value, ModuleError> {
+    fn load_runtime_module(
+        &mut self,
+        key: &str,
+        cache: &mut ModuleCache,
+    ) -> Result<Value, ModuleError> {
         validate_module_path(key).map_err(|(status, message)| ModuleError { status, message })?;
         if let Some((open, ud)) = self.native_modules.get(key).copied() {
             let mut exports = Value::NIL;
+            let frame = self.logical_module_frame(key);
+            let pushed = frame.is_some();
+            if let Some(frame) = frame {
+                self.module_frames.push(frame);
+            }
             // SAFETY: The opener pointer belongs to the host and the exports slot is valid.
             let status = unsafe { open(self as *mut ElaraState, ud, &mut exports) };
+            if pushed {
+                self.module_frames.pop();
+            }
             let status: ElaraStatus = status.into();
             if status == ElaraStatus::Ok {
                 if !exports.is_obj_type(ObjType::Table) {
@@ -236,7 +313,8 @@ impl ElaraState {
                 if !out_bytes.is_null() && out_len > 0 {
                     // SAFETY: The callback returned a readable buffer of `out_len` bytes.
                     let bytes = unsafe { core::slice::from_raw_parts(out_bytes, out_len) }.to_vec();
-                    return self.load_module_from_bytes(key, &bytes, out_is_bytecode);
+                    let frame = self.logical_module_frame(key);
+                    return self.load_module_from_bytes(key, &bytes, out_is_bytecode, frame, cache);
                 }
             } else {
                 let message = self.last_error_message();
@@ -253,19 +331,36 @@ impl ElaraState {
             }
         }
         if self.capabilities & crate::vm::ELARA_CAP_SYS_ENV != 0 {
+            let mut directories = Vec::new();
+            if let Some(frame) = self.module_frames.last()
+                && !frame.search_root.is_empty()
+            {
+                directories.push(frame.search_root.clone());
+            }
             for directory in &self.module_search_dirs {
-                let base = PathBuf::from(directory).join(key);
+                if !directories.contains(directory) {
+                    directories.push(directory.clone());
+                }
+            }
+            for directory in directories {
+                let base = PathBuf::from(&directory).join(key);
                 let candidates = [
-                    (candidate_path(&base, ".elac"), true),
-                    (candidate_path(&base, ".ela"), false),
-                    (base.join("init.elac"), true),
-                    (base.join("init.ela"), false),
+                    (candidate_path(&base, ".elac"), true, false),
+                    (candidate_path(&base, ".ela"), false, false),
+                    (base.join("init.elac"), true, true),
+                    (base.join("init.ela"), false, true),
                 ];
-                for (path, is_bytecode) in candidates {
+                for (path, is_bytecode, is_init) in candidates {
                     let Ok(bytes) = std::fs::read(&path) else {
                         continue;
                     };
-                    return self.load_module_from_bytes(key, &bytes, is_bytecode);
+                    let rel_dir = if is_init {
+                        key.to_string()
+                    } else {
+                        parent_logical_key(key)
+                    };
+                    let frame = Some(LoadFrame::new(directory.clone(), rel_dir));
+                    return self.load_module_from_bytes(key, &bytes, is_bytecode, frame, cache);
                 }
             }
         }

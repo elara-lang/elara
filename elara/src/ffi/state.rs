@@ -5,6 +5,7 @@ use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::ffi::CString;
 
+use crate::compiler::LoadFrame;
 use crate::ffi::c_api::FfiStatus;
 use crate::gc::{ElaraAllocFn, GcAllocator};
 use crate::status::ElaraStatus;
@@ -349,6 +350,7 @@ pub struct ElaraState {
     pub args: Vec<String>,
     pub module_search_dirs: Vec<String>,
     pub module_anchor: Option<String>,
+    pub module_frames: Vec<LoadFrame>,
     pub type_names: Vec<CString>,
     pub active_context: *mut ElaraCallContext,
     pub pending_error: Option<Value>,
@@ -900,6 +902,7 @@ pub fn open_with_config_value(config: ElaraConfig) -> *mut ElaraState {
         args: Vec::new(),
         module_search_dirs: Vec::new(),
         module_anchor: None,
+        module_frames: Vec::new(),
         type_names: Vec::new(),
         active_context: null_mut(),
         pending_error: None,

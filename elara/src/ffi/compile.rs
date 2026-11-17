@@ -10,9 +10,10 @@ use crate::compiler::bytecode::{
 use std::path::Path;
 
 use crate::compiler::{
-    CompileError, CompiledModule, ModuleInterface, ModuleLoader, ModuleSource, ModuleSpecifier,
-    ModuleValueKind, ObjProto, ProtoContext, classify_module_specifier, compile_source_with_loader,
-    emit_module_sequence,
+    CompileError, CompiledModule, LoadFrame, LoadedModule, ModuleInterface, ModuleLoader,
+    ModuleSource, ModuleSpecifier, ModuleValueKind, ObjProto, ProtoContext,
+    classify_module_specifier, compile_source_with_loader_frame, emit_module_sequence,
+    parent_logical_key,
 };
 use crate::ffi::state::ElaraState;
 use crate::status::ElaraStatus;
@@ -38,6 +39,17 @@ fn candidate_path(base: &Path, suffix: &str) -> PathBuf {
     let mut path = base.as_os_str().to_os_string();
     path.push(suffix);
     PathBuf::from(path)
+}
+
+pub(crate) fn entry_frame(state: &ElaraState) -> Option<LoadFrame> {
+    state.module_anchor.as_ref().map(LoadFrame::entry)
+}
+
+fn logical_frame(state: &ElaraState, key: &str) -> Option<LoadFrame> {
+    state
+        .module_anchor
+        .as_ref()
+        .map(|anchor| LoadFrame::new(anchor.clone(), parent_logical_key(key)))
 }
 
 fn loader_error(status: ElaraStatus, message: impl Into<String>) -> CompileError {
@@ -79,11 +91,22 @@ fn verified_interface_to_module_interface(
 
 impl ModuleLoader for FfiCompileLoader {
     fn load(&mut self, key: &str) -> Result<Option<ModuleSource>, CompileError> {
+        Ok(self.load_with_frame(key, None)?.map(|loaded| loaded.source))
+    }
+
+    fn load_with_frame(
+        &mut self,
+        key: &str,
+        search_root: Option<&str>,
+    ) -> Result<Option<LoadedModule>, CompileError> {
         validate_module_path(key).map_err(|(status, message)| loader_error(status, message))?;
         // SAFETY: The state pointer is valid for the duration of compilation.
         let state = unsafe { &mut *self.state };
         if state.native_modules.contains_key(key) {
-            return Ok(Some(ModuleSource::Native));
+            return Ok(Some(LoadedModule {
+                source: ModuleSource::Native,
+                frame: logical_frame(state, key),
+            }));
         }
         if let Some(callback) = state.module_loader {
             let key_c = CString::new(key)
@@ -107,19 +130,21 @@ impl ModuleLoader for FfiCompileLoader {
                 if !out_bytes.is_null() && out_len > 0 {
                     // SAFETY: The callback returned a readable buffer of `out_len` bytes.
                     let bytes = unsafe { slice::from_raw_parts(out_bytes, out_len) }.to_vec();
-                    if out_is_bytecode {
+                    let source = if out_is_bytecode {
                         let verified = verify_and_decode(&bytes).map_err(|error| {
                             loader_error(
                                 ElaraStatus::ErrVerify,
                                 format!("Verify error: {}", error.message),
                             )
                         })?;
-                        return Ok(Some(ModuleSource::Bytecode(
-                            verified_interface_to_module_interface(&verified),
-                        )));
-                    }
-                    let source = String::from_utf8_lossy(&bytes).into_owned();
-                    return Ok(Some(ModuleSource::Source(source)));
+                        ModuleSource::Bytecode(verified_interface_to_module_interface(&verified))
+                    } else {
+                        ModuleSource::Source(String::from_utf8_lossy(&bytes).into_owned())
+                    };
+                    return Ok(Some(LoadedModule {
+                        source,
+                        frame: logical_frame(state, key),
+                    }));
                 }
             } else {
                 let message = state.last_error_message();
@@ -136,32 +161,42 @@ impl ModuleLoader for FfiCompileLoader {
             }
         }
         if state.capabilities & crate::vm::ELARA_CAP_SYS_ENV != 0 {
-            for directory in &state.module_search_dirs {
-                let base = PathBuf::from(directory).join(key);
+            let directories: Vec<String> = match search_root {
+                Some(root) => vec![root.to_string()],
+                None => state.module_search_dirs.clone(),
+            };
+            for directory in directories {
+                let base = PathBuf::from(&directory).join(key);
                 let candidates = [
-                    (candidate_path(&base, ".elac"), true),
-                    (candidate_path(&base, ".ela"), false),
-                    (base.join("init.elac"), true),
-                    (base.join("init.ela"), false),
+                    (candidate_path(&base, ".elac"), true, false),
+                    (candidate_path(&base, ".ela"), false, false),
+                    (base.join("init.elac"), true, true),
+                    (base.join("init.ela"), false, true),
                 ];
-                for (path, is_bytecode) in candidates {
+                for (path, is_bytecode, is_init) in candidates {
                     let Ok(bytes) = std::fs::read(&path) else {
                         continue;
                     };
-                    if is_bytecode {
+                    let source = if is_bytecode {
                         let verified = verify_and_decode(&bytes).map_err(|error| {
                             loader_error(
                                 ElaraStatus::ErrVerify,
                                 format!("Verify error: {}", error.message),
                             )
                         })?;
-                        return Ok(Some(ModuleSource::Bytecode(
-                            verified_interface_to_module_interface(&verified),
-                        )));
-                    }
-                    return Ok(Some(ModuleSource::Source(
-                        String::from_utf8_lossy(&bytes).into_owned(),
-                    )));
+                        ModuleSource::Bytecode(verified_interface_to_module_interface(&verified))
+                    } else {
+                        ModuleSource::Source(String::from_utf8_lossy(&bytes).into_owned())
+                    };
+                    let rel_dir = if is_init {
+                        key.to_string()
+                    } else {
+                        parent_logical_key(key)
+                    };
+                    return Ok(Some(LoadedModule {
+                        source,
+                        frame: Some(LoadFrame::new(directory, rel_dir)),
+                    }));
                 }
             }
         }
@@ -173,12 +208,13 @@ pub fn compile_source_to_proto(
     state: &mut ElaraState,
     name: &str,
     source: &str,
+    frame: Option<LoadFrame>,
 ) -> Result<(CompiledModule, *mut ObjProto), CompileError> {
     let loader_state = state as *mut ElaraState;
     let mut loader = FfiCompileLoader {
         state: loader_state,
     };
-    let compiled = compile_source_with_loader(source, &mut loader)?;
+    let compiled = compile_source_with_loader_frame(source, &mut loader, frame)?;
     let mut context = ProtoContext::new(
         &mut state.alloc,
         &mut state.all_objects,
@@ -347,11 +383,12 @@ pub(crate) fn closure_from_proto(
     ))
 }
 
-pub fn compile_loaded_closure(
+pub(crate) fn compile_loaded_closure(
     state: &mut ElaraState,
     name: &str,
     source: &str,
+    frame: Option<LoadFrame>,
 ) -> Result<Value, CompileError> {
-    let (_compiled, proto) = compile_source_to_proto(state, name, source)?;
+    let (_compiled, proto) = compile_source_to_proto(state, name, source, frame)?;
     closure_from_proto(state, proto)
 }

@@ -23,6 +23,30 @@ pub enum ModuleSpecifier {
     Relative(String),
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadFrame {
+    pub search_root: String,
+    pub rel_dir: String,
+}
+
+impl LoadFrame {
+    #[must_use]
+    pub fn entry(anchor: impl Into<String>) -> Self {
+        Self {
+            search_root: anchor.into(),
+            rel_dir: String::new(),
+        }
+    }
+
+    #[must_use]
+    pub fn new(search_root: impl Into<String>, rel_dir: impl Into<String>) -> Self {
+        Self {
+            search_root: search_root.into(),
+            rel_dir: rel_dir.into(),
+        }
+    }
+}
+
 #[must_use]
 pub fn strip_module_suffix_once(specifier: &str) -> String {
     if let Some(stripped) = specifier.strip_suffix(".elac") {
@@ -79,6 +103,51 @@ pub fn classify_module_specifier(specifier: &str) -> Result<ModuleSpecifier, Mod
 }
 
 #[must_use]
+pub fn parent_logical_key(key: &str) -> String {
+    key.rsplit_once('/')
+        .map_or_else(String::new, |(parent, _)| parent.to_string())
+}
+
+pub fn resolve_relative_specifier(
+    frame: &LoadFrame,
+    specifier: &str,
+) -> Result<String, ModuleSpecifierError> {
+    let traversal = || ModuleSpecifierError {
+        status: ElaraStatus::ErrModule,
+        message: format!("Module path traversal rejected: '{specifier}'"),
+    };
+    let mut segments: Vec<&str> = if frame.rel_dir.is_empty() {
+        Vec::new()
+    } else {
+        frame
+            .rel_dir
+            .split('/')
+            .filter(|segment| !segment.is_empty())
+            .collect()
+    };
+    for segment in specifier.split('/') {
+        match segment {
+            "." => {}
+            ".." => {
+                if segments.pop().is_none() {
+                    return Err(traversal());
+                }
+            }
+            other => segments.push(other),
+        }
+    }
+    if segments.is_empty() {
+        return Err(traversal());
+    }
+    let joined = segments.join("/");
+    let key = strip_module_suffix_once(&joined);
+    if key.is_empty() {
+        return Err(traversal());
+    }
+    Ok(key)
+}
+
+#[must_use]
 pub fn normalize_module_key(specifier: &str) -> String {
     strip_module_suffix_once(specifier)
 }
@@ -117,8 +186,25 @@ pub enum ModuleSource {
     Native,
 }
 
+pub struct LoadedModule {
+    pub source: ModuleSource,
+    pub frame: Option<LoadFrame>,
+}
+
 pub trait ModuleLoader {
     fn load(&mut self, key: &str) -> Result<Option<ModuleSource>, CompileError>;
+
+    fn load_with_frame(
+        &mut self,
+        key: &str,
+        search_root: Option<&str>,
+    ) -> Result<Option<LoadedModule>, CompileError> {
+        let _ = search_root;
+        Ok(self.load(key)?.map(|source| LoadedModule {
+            source,
+            frame: None,
+        }))
+    }
 }
 
 #[derive(Debug, Default)]
@@ -165,14 +251,27 @@ pub(super) struct ModuleResolver<'a> {
     loader: Option<&'a mut dyn ModuleLoader>,
     cache: BTreeMap<String, ModuleInterface>,
     loading: Vec<String>,
+    entry_anchor: Option<String>,
+    frames: Vec<LoadFrame>,
 }
 
 impl<'a> ModuleResolver<'a> {
     pub(super) fn new(loader: Option<&'a mut dyn ModuleLoader>) -> Self {
+        Self::with_frame(loader, None)
+    }
+
+    pub(super) fn with_frame(
+        loader: Option<&'a mut dyn ModuleLoader>,
+        frame: Option<LoadFrame>,
+    ) -> Self {
+        let entry_anchor = frame.as_ref().map(|frame| frame.search_root.clone());
+        let frames = frame.into_iter().collect();
         Self {
             loader,
             cache: BTreeMap::new(),
             loading: Vec::new(),
+            entry_anchor,
+            frames,
         }
     }
 
@@ -181,14 +280,19 @@ impl<'a> ModuleResolver<'a> {
         specifier: &str,
         span: Span,
     ) -> Result<(String, ModuleInterface), CompileError> {
-        let key = match classify_module_specifier(specifier) {
-            Ok(ModuleSpecifier::Logical(key)) => key,
-            Ok(ModuleSpecifier::Relative(_)) => {
-                return Err(CompileError::at(
-                    ElaraStatus::ErrModule,
-                    "Relative import requires a file anchor",
-                    span,
-                ));
+        let (key, search_root) = match classify_module_specifier(specifier) {
+            Ok(ModuleSpecifier::Logical(key)) => (key, None),
+            Ok(ModuleSpecifier::Relative(specifier)) => {
+                let Some(frame) = self.frames.last().cloned() else {
+                    return Err(CompileError::at(
+                        ElaraStatus::ErrModule,
+                        "Relative import requires a file anchor",
+                        span,
+                    ));
+                };
+                let key = resolve_relative_specifier(&frame, &specifier)
+                    .map_err(|error| CompileError::at(error.status, error.message, span))?;
+                (key, Some(frame.search_root))
             }
             Err(error) => {
                 return Err(CompileError::at(error.status, error.message, span));
@@ -209,24 +313,36 @@ impl<'a> ModuleResolver<'a> {
                 span,
             ));
         }
-        let source = match &mut self.loader {
-            Some(loader) => loader.load(&key)?,
+        let loaded = match &mut self.loader {
+            Some(loader) => loader.load_with_frame(&key, search_root.as_deref())?,
             None => None,
         };
-        let Some(source) = source else {
+        let Some(loaded) = loaded else {
             return Err(CompileError::at(
                 ElaraStatus::ErrModule,
                 format!("Module not found: '{key}'"),
                 span,
             ));
         };
-        let interface = match source {
+        let interface = match loaded.source {
             ModuleSource::Native => ModuleInterface::native(),
             ModuleSource::Bytecode(interface) => interface,
             ModuleSource::Source(source) => {
+                let child_frame = loaded.frame.or_else(|| {
+                    self.entry_anchor
+                        .as_ref()
+                        .map(|anchor| LoadFrame::new(anchor.clone(), parent_logical_key(&key)))
+                });
+                let pushed = child_frame.is_some();
+                if let Some(frame) = child_frame {
+                    self.frames.push(frame);
+                }
                 self.loading.push(key.clone());
                 let result = super::compile_source_internal(&source, self);
                 self.loading.pop();
+                if pushed {
+                    self.frames.pop();
+                }
                 result?.interface
             }
         };

@@ -3,7 +3,7 @@ use core::ptr::null_mut;
 
 use crate::compiler::CompileError;
 use crate::ffi::c_api::{FfiStatus, ffi_guard, set_status_error};
-use crate::ffi::compile::{compile_source_to_proto, encode_compiled_module};
+use crate::ffi::compile::{compile_source_to_proto, encode_compiled_module, entry_frame};
 use crate::ffi::state::ElaraState;
 use crate::status::ElaraStatus;
 use crate::value::{ObjType, Value};
@@ -123,7 +123,8 @@ pub extern "C" fn elara_compile_to_bytecode(
         };
         // SAFETY: `state` is non-null and points to a live ElaraState.
         let state_ref = unsafe { &mut *state };
-        let (compiled, proto) = match compile_source_to_proto(state_ref, &name, &source) {
+        let frame = entry_frame(state_ref);
+        let (compiled, proto) = match compile_source_to_proto(state_ref, &name, &source, frame) {
             Ok(result) => result,
             Err(error) => return report_compile_error(state, &error),
         };
@@ -232,18 +233,30 @@ pub extern "C" fn elara_eval(
         };
         // SAFETY: `state` is non-null and points to a live ElaraState.
         let state_ref = unsafe { &mut *state };
-        let (_compiled, proto) = match compile_source_to_proto(state_ref, &name, &source) {
-            Ok(result) => result,
-            Err(error) => return report_compile_error(state, &error),
-        };
+        let frame = entry_frame(state_ref);
+        let (_compiled, proto) =
+            match compile_source_to_proto(state_ref, &name, &source, frame.clone()) {
+                Ok(result) => result,
+                Err(error) => return report_compile_error(state, &error),
+            };
         // SAFETY: `state` is non-null and points to a live ElaraState.
         let state_ref = unsafe { &mut *state };
         let closure = match crate::ffi::compile::closure_from_proto(state_ref, proto) {
             Ok(closure) => closure,
             Err(error) => return report_compile_error(state, &error),
         };
+        let entry_pushed = frame.is_some();
+        if let Some(entry) = frame {
+            state_ref.module_frames.push(entry);
+        }
         // SAFETY: `state` is non-null and points to a live ElaraState.
         let result = unsafe { (*state).execute_callable_value(closure, &[]) };
+        if entry_pushed {
+            // SAFETY: `state` is non-null and points to a live ElaraState.
+            unsafe {
+                (*state).module_frames.pop();
+            }
+        }
         finish_execution(state, result, out_result)
     })
 }
