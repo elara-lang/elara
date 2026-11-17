@@ -11,8 +11,20 @@ pub const INTRINSIC_MODULE_NAMES: &[&str] = &[
     "math", "string", "array", "table", "bit", "sys", "fiber", "gc",
 ];
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModuleSpecifierError {
+    pub status: ElaraStatus,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ModuleSpecifier {
+    Logical(String),
+    Relative(String),
+}
+
 #[must_use]
-pub fn normalize_module_key(specifier: &str) -> String {
+pub fn strip_module_suffix_once(specifier: &str) -> String {
     if let Some(stripped) = specifier.strip_suffix(".elac") {
         stripped.to_string()
     } else if let Some(stripped) = specifier.strip_suffix(".ela") {
@@ -20,6 +32,55 @@ pub fn normalize_module_key(specifier: &str) -> String {
     } else {
         specifier.to_string()
     }
+}
+
+pub fn classify_module_specifier(specifier: &str) -> Result<ModuleSpecifier, ModuleSpecifierError> {
+    let relative = specifier.starts_with("./") || specifier.starts_with("../");
+    if specifier.is_empty() || specifier.contains('\\') {
+        return Err(ModuleSpecifierError {
+            status: ElaraStatus::ErrModule,
+            message: "Module path traversal rejected".to_string(),
+        });
+    }
+    if relative {
+        if specifier.split('/').any(str::is_empty) {
+            return Err(ModuleSpecifierError {
+                status: ElaraStatus::ErrModule,
+                message: "Module path traversal rejected".to_string(),
+            });
+        }
+    } else if specifier
+        .split('/')
+        .any(|segment| segment == "." || segment == "..")
+    {
+        return Err(ModuleSpecifierError {
+            status: ElaraStatus::ErrModule,
+            message: "Module path traversal rejected".to_string(),
+        });
+    }
+    if specifier.starts_with('/') {
+        return Err(ModuleSpecifierError {
+            status: ElaraStatus::ErrModule,
+            message: format!("Module path is absolute: '{specifier}'"),
+        });
+    }
+    if specifier.contains('\0') {
+        return Err(ModuleSpecifierError {
+            status: ElaraStatus::ErrModule,
+            message: "Invalid module specifier".to_string(),
+        });
+    }
+    if relative {
+        return Ok(ModuleSpecifier::Relative(specifier.to_string()));
+    }
+    Ok(ModuleSpecifier::Logical(strip_module_suffix_once(
+        specifier,
+    )))
+}
+
+#[must_use]
+pub fn normalize_module_key(specifier: &str) -> String {
+    strip_module_suffix_once(specifier)
 }
 
 #[must_use]
@@ -120,7 +181,19 @@ impl<'a> ModuleResolver<'a> {
         specifier: &str,
         span: Span,
     ) -> Result<(String, ModuleInterface), CompileError> {
-        let key = normalize_module_key(specifier);
+        let key = match classify_module_specifier(specifier) {
+            Ok(ModuleSpecifier::Logical(key)) => key,
+            Ok(ModuleSpecifier::Relative(_)) => {
+                return Err(CompileError::at(
+                    ElaraStatus::ErrModule,
+                    "Relative import requires a file anchor",
+                    span,
+                ));
+            }
+            Err(error) => {
+                return Err(CompileError::at(error.status, error.message, span));
+            }
+        };
         if let Some(interface) = self.cache.get(&key) {
             return Ok((key, interface.clone()));
         }

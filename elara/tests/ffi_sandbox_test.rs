@@ -1637,7 +1637,8 @@ fn sandbox_skips_filesystem_and_native_candidates_as_module_not_found() {
     assert!(error.contains("Module not found: 'native_only'"), "{error}");
 
     for (specifier, expected) in [
-        ("../escape", "Module path traversal rejected"),
+        ("a/../escape", "Module path traversal rejected"),
+        ("../escape", "Relative import requires a file anchor"),
         ("/absolute", "Module path is absolute: '/absolute'"),
         ("bad\\path", "Module path traversal rejected"),
     ] {
