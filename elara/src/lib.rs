@@ -3,6 +3,7 @@ pub mod compiler;
 pub mod ffi;
 pub mod gc;
 pub mod lexer;
+pub mod library;
 pub mod parser;
 pub mod status;
 pub mod stdlib;
