@@ -291,6 +291,7 @@ impl ElaraState {
             let mut out_bytes: *const u8 = core::ptr::null();
             let mut out_len = 0usize;
             let mut out_is_bytecode = false;
+            self.clear_host_callback_error();
             // SAFETY: The callback and key pointer are valid for this call.
             let status = unsafe {
                 callback(
@@ -311,16 +312,13 @@ impl ElaraState {
                     return self.load_module_from_bytes(key, &bytes, out_is_bytecode, frame, cache);
                 }
             } else {
-                let message = self.last_error_message();
-                let message = if message.is_empty() {
+                let message = self.take_host_callback_error_message().unwrap_or_else(|| {
                     if status == ElaraStatus::ErrModule {
                         format!("Module not found: '{key}'")
                     } else {
                         "Module loading failed".to_string()
                     }
-                } else {
-                    message
-                };
+                });
                 return Err(ModuleError { status, message });
             }
         }
