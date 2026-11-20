@@ -363,6 +363,7 @@ pub struct ElaraState {
     pub module_loader: Option<ElaraModuleLoaderFn>,
     pub module_loader_ud: *mut c_void,
     pub native_modules: BTreeMap<String, (ElaraNativeModuleOpenFn, *mut c_void)>,
+    pub native_libraries: Vec<(*mut c_void, String)>,
     pub active_vm: *mut c_void,
     #[allow(clippy::vec_box)]
     debug_hook_descriptors: Vec<Box<FfiHookData>>,
@@ -950,6 +951,7 @@ pub fn open_with_config_value(config: ElaraConfig) -> *mut ElaraState {
         module_loader: None,
         module_loader_ud: null_mut(),
         native_modules: BTreeMap::new(),
+        native_libraries: Vec::new(),
         active_vm: null_mut(),
         debug_hook_descriptors: Vec::new(),
         last_dap_snapshot: String::new(),
@@ -986,5 +988,6 @@ pub unsafe fn close_state(state: *mut ElaraState) {
     });
     state.pool.clear_buckets(&mut state.alloc);
     state.userdatas.clear();
+    crate::ffi::native_so::close_native_libraries(&mut state);
     drop(state);
 }

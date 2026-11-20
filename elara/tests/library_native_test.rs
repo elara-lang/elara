@@ -14,3 +14,14 @@ fn host_loader_module_error_stops_resolution_and_other_statuses_abort() {
 fn native_registry_replaces_openers_loads_without_native_capability_and_validates_tables() {
     library_native_cases::native::native_registry_replaces_openers_loads_without_native_capability_and_validates_tables();
 }
+
+#[test]
+fn native_so_loads_with_capability_is_hidden_without_and_dlcloses_failed_opens() {
+    library_native_cases::native_so::native_so_loads_with_capability_is_hidden_without_and_dlcloses_failed_opens();
+}
+
+#[test]
+fn native_so_handle_stays_open_until_after_gc_heap_free_on_close() {
+    library_native_cases::native_so::native_so_handle_stays_open_until_after_gc_heap_free_on_close(
+    );
+}

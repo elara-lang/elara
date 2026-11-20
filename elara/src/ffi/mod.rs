@@ -1,6 +1,7 @@
 pub mod c_api;
 pub mod compile;
 pub mod execution;
+mod native_so;
 pub mod state;
 
 pub use c_api::*;
