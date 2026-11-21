@@ -365,6 +365,7 @@ pub struct ElaraState {
     pub native_modules: BTreeMap<String, (ElaraNativeModuleOpenFn, *mut c_void)>,
     pub native_libraries: Vec<(*mut c_void, String)>,
     pub active_vm: *mut c_void,
+    pub reentrant_vm_roots: Vec<Vec<Value>>,
     #[allow(clippy::vec_box)]
     debug_hook_descriptors: Vec<Box<FfiHookData>>,
     pub last_dap_snapshot: String,
@@ -523,6 +524,9 @@ impl ElaraState {
             // SAFETY: The active VM is alive while execution is in progress.
             let vm = unsafe { &*self.active_vm.cast::<Vm<'static>>() };
             roots.extend(vm.gc_root_values());
+        }
+        for outer_roots in &self.reentrant_vm_roots {
+            roots.extend_from_slice(outer_roots);
         }
         roots.extend(self.module_cache.gc_values());
         if !self.active_context.is_null() {
@@ -953,6 +957,7 @@ pub fn open_with_config_value(config: ElaraConfig) -> *mut ElaraState {
         native_modules: BTreeMap::new(),
         native_libraries: Vec::new(),
         active_vm: null_mut(),
+        reentrant_vm_roots: Vec::new(),
         debug_hook_descriptors: Vec::new(),
         last_dap_snapshot: String::new(),
         trace_cache_entries: Vec::new(),
