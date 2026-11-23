@@ -30,3 +30,8 @@ fn native_so_handle_stays_open_until_after_gc_heap_free_on_close() {
 fn native_callbacks_are_reentrant_and_yield_across_boundary_is_rejected() {
     library_native_cases::reentrant::native_callbacks_are_reentrant_and_yield_across_boundary_is_rejected();
 }
+
+#[test]
+fn intrinsic_names_shadow_files_native_registry_and_byte_loader() {
+    library_native_cases::intrinsic::intrinsic_names_shadow_files_native_registry_and_byte_loader();
+}
