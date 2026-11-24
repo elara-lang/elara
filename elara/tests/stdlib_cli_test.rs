@@ -9,3 +9,13 @@ fn elara_cli_supports_eval_gas_mem_limit_sandbox_lib_disasm_and_version_help() {
 fn cli_diagnostics_and_exit_codes_match_spec_for_compile_runtime_and_usage_errors() {
     stdlib_cli_cases::diagnostics::cli_diagnostics_and_exit_codes_match_spec_for_compile_runtime_and_usage_errors();
 }
+
+#[test]
+fn elarac_compiles_source_to_elac_and_elara_executes_it_identically() {
+    stdlib_cli_cases::script::elarac_compiles_source_to_elac_and_elara_executes_it_identically();
+}
+
+#[test]
+fn elara_script_execution_reports_root_yield() {
+    stdlib_cli_cases::script::elara_script_execution_reports_root_yield();
+}
