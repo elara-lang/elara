@@ -1,4 +1,5 @@
 pub mod diagnostics;
+pub mod elarac;
 pub mod options;
 pub mod repl;
 pub mod script;

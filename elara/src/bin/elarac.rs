@@ -3,7 +3,9 @@ use std::ffi::CString;
 use std::path::Path;
 use std::process::ExitCode;
 
+use elara::compiler::{CompileError, LoadFrame, format_proto_tree};
 use elara::ffi::FfiStatus;
+use elara::ffi::compile::{compile_source_to_proto, encode_compiled_module_with_options};
 use elara::value::Value;
 use elara::vm::ELARA_CAP_ALL;
 
@@ -52,6 +54,13 @@ fn report_failure(input: &str, message: &str) -> ExitCode {
     ExitCode::from(1)
 }
 
+fn report_compile_failure(input: &str, error: &CompileError) -> ExitCode {
+    report_failure(
+        input,
+        &format!("{}:{}: {}", error.line, error.column, error.message),
+    )
+}
+
 fn script_anchor(input: &str) -> String {
     match Path::new(input).parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent.to_string_lossy().into_owned(),
@@ -65,6 +74,9 @@ fn main() -> ExitCode {
     let mut options = true;
     let mut output: Option<String> = None;
     let mut lib_flags = Vec::new();
+    let mut strip = false;
+    let mut check = false;
+    let mut disasm = false;
     let mut input: Option<String> = None;
     while index < args.len() {
         let argument = &args[index];
@@ -82,6 +94,21 @@ fn main() -> ExitCode {
                 "--version" | "-v" => {
                     println!("Elara {}", elara::VERSION);
                     return ExitCode::SUCCESS;
+                }
+                "--strip" => {
+                    strip = true;
+                    index += 1;
+                    continue;
+                }
+                "--check" => {
+                    check = true;
+                    index += 1;
+                    continue;
+                }
+                "--disasm" => {
+                    disasm = true;
+                    index += 1;
+                    continue;
                 }
                 "-o" => {
                     let Some(value) = args.get(index + 1) else {
@@ -173,58 +200,63 @@ fn main() -> ExitCode {
         }
     }
 
-    let Ok(name_c) = CString::new(input.as_str()) else {
-        eprintln!("elarac: {input}: invalid input path");
-        elara::elara_close(state);
-        return ExitCode::from(2);
+    let compiled = {
+        // SAFETY: `state` is a live state pointer and is not aliased here.
+        let state_ref = unsafe { &mut *state };
+        compile_source_to_proto(
+            state_ref,
+            &input,
+            &source,
+            Some(LoadFrame::entry(anchor.clone())),
+        )
     };
-    let Ok(source_c) = CString::new(source.as_str()) else {
-        eprintln!("elarac: {input}: source contains NUL");
-        elara::elara_close(state);
-        return ExitCode::from(2);
+    let (compiled, proto) = match compiled {
+        Ok(result) => result,
+        Err(error) => {
+            let exit = report_compile_failure(&input, &error);
+            elara::elara_close(state);
+            return exit;
+        }
     };
-    let mut buffer: *mut u8 = core::ptr::null_mut();
-    let mut length = 0usize;
-    let status = elara::elara_compile_to_bytecode(
-        state,
-        name_c.as_ptr(),
-        source_c.as_ptr(),
-        &mut buffer,
-        &mut length,
-    );
-    if status != FfiStatus::Ok {
-        let message = last_error(state);
-        elara::elara_close(state);
-        return report_failure(&input, &message);
+    if disasm {
+        // SAFETY: `proto` is a live prototype tree owned by the state.
+        let text = unsafe { format_proto_tree(&*proto, &input) };
+        print!("{text}");
     }
-    let bytes = if buffer.is_null() || length == 0 {
-        Vec::new()
-    } else {
-        // SAFETY: The compiler returned a readable buffer of `length` bytes.
-        unsafe { core::slice::from_raw_parts(buffer, length) }.to_vec()
+    // SAFETY: `proto` is a live prototype tree owned by the state.
+    let proto_ref = unsafe { &*proto };
+    let bytes = match encode_compiled_module_with_options(&compiled, proto_ref, strip) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            let exit = report_compile_failure(&input, &error);
+            elara::elara_close(state);
+            return exit;
+        }
     };
-    elara::elara_free_buffer(state, buffer, length);
 
     let mut closure = Value::NIL;
     let verify_status =
         elara::elara_load_bytecode(state, bytes.as_ptr(), bytes.len(), &mut closure);
     if verify_status != FfiStatus::Ok {
         let message = last_error(state);
+        let exit = report_failure(&input, &message);
         elara::elara_close(state);
-        return report_failure(&input, &message);
+        return exit;
     }
 
-    let output_path = output.unwrap_or_else(|| {
-        if let Some(stem) = input.strip_suffix(".ela") {
-            format!("{stem}.elac")
-        } else {
-            format!("{input}.elac")
+    if !check {
+        let output_path = output.unwrap_or_else(|| {
+            if let Some(stem) = input.strip_suffix(".ela") {
+                format!("{stem}.elac")
+            } else {
+                format!("{input}.elac")
+            }
+        });
+        if let Err(error) = std::fs::write(&output_path, &bytes) {
+            eprintln!("elarac: {output_path}: {error}");
+            elara::elara_close(state);
+            return ExitCode::from(2);
         }
-    });
-    if let Err(error) = std::fs::write(&output_path, &bytes) {
-        eprintln!("elarac: {output_path}: {error}");
-        elara::elara_close(state);
-        return ExitCode::from(2);
     }
     elara::elara_close(state);
     ExitCode::SUCCESS

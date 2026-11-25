@@ -180,3 +180,72 @@ pub fn disassemble_proto(proto: &ObjProto) -> String {
     }
     output
 }
+
+fn proto_name(pointer: *mut ObjString) -> String {
+    if pointer.is_null() {
+        return String::new();
+    }
+    // SAFETY: Non-null prototype name pointers reference live strings.
+    let bytes = unsafe { (*pointer).as_bytes() };
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+unsafe fn render_proto_tree(proto: *mut ObjProto, fallback_source: &str, output: &mut String) {
+    if proto.is_null() {
+        return;
+    }
+    // SAFETY: `proto` points to a live prototype tree.
+    let proto_ref = unsafe { &*proto };
+    let name = proto_name(proto_ref.name);
+    let name = if name.is_empty() {
+        "<anonymous>".to_string()
+    } else {
+        name
+    };
+    let source = proto_name(proto_ref.source_name);
+    let source = if source.is_empty() {
+        fallback_source.to_string()
+    } else {
+        source
+    };
+    let _ = writeln!(
+        output,
+        "-- {name} ({source}) params={} max_stack={} upvals={}",
+        proto_ref.num_params, proto_ref.max_stack_size, proto_ref.upvalue_count
+    );
+    let instructions = if proto_ref.code.is_null() || proto_ref.code_count == 0 {
+        &[][..]
+    } else {
+        // SAFETY: `code` owns `code_count` initialized instructions.
+        unsafe { core::slice::from_raw_parts(proto_ref.code, proto_ref.code_count as usize) }
+    };
+    for (pc, instruction) in instructions.iter().enumerate() {
+        let _ = writeln!(
+            output,
+            "{pc}  {}  {}",
+            proto_ref.get_line(pc as u32),
+            disassemble_instruction(*instruction)
+        );
+    }
+    if !proto_ref.protos.is_null() {
+        for index in 0..proto_ref.proto_count as usize {
+            // SAFETY: `protos` owns `proto_count` live child pointers.
+            let child = unsafe { *proto_ref.protos.add(index) };
+            // SAFETY: Child prototypes belong to the same live tree.
+            unsafe {
+                render_proto_tree(child, &source, output);
+            }
+        }
+    }
+}
+
+#[must_use]
+pub fn format_proto_tree(proto: &ObjProto, fallback_source: &str) -> String {
+    let mut output = String::new();
+    let pointer = (proto as *const ObjProto).cast_mut();
+    // SAFETY: The caller supplied a live prototype reference.
+    unsafe {
+        render_proto_tree(pointer, fallback_source, &mut output);
+    }
+    output
+}

@@ -60,7 +60,7 @@ pub use destructure::{
     bind_destructuring_with_allocator, bind_destructuring_with_types, bind_patterns,
     match_pattern_bindings, match_pattern_bindings_with_allocator,
 };
-pub use disasm::{disassemble_instruction, disassemble_proto};
+pub use disasm::{disassemble_instruction, disassemble_proto, format_proto_tree};
 pub use error::CompileError;
 pub use exprdesc::{
     ExprDesc, ExprKind, RK_CONST_BIT, RK_MAX_CONSTANT, RkOperand, concat_jump_list,
