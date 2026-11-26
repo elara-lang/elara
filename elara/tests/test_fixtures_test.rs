@@ -45,3 +45,29 @@ fn compile_to_bytes_round_trips_source_through_elac() {
         elara::status::ElaraStatus::ErrVerify
     );
 }
+
+#[test]
+fn with_temp_dir_removes_directory_even_on_panic() {
+    let normal_path = common::with_temp_dir(|directory| {
+        let marker = directory.join("marker.txt");
+        std::fs::write(&marker, b"fixture").unwrap();
+        assert!(marker.is_file());
+        directory.to_path_buf()
+    });
+    assert!(!normal_path.exists());
+
+    let observed = std::cell::RefCell::new(None);
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        common::with_temp_dir(|directory| {
+            *observed.borrow_mut() = Some(directory.to_path_buf());
+            panic!("intentional fixture panic");
+        });
+    }));
+    assert!(panicked.is_err());
+    let panic_path = observed.into_inner().expect("temporary path captured");
+    assert!(!panic_path.exists());
+
+    let state = common::test_state();
+    common::assert_no_bytes_leak(state);
+    elara::elara_close(state);
+}

@@ -3,6 +3,8 @@
 use core::ffi::CStr;
 use std::cell::RefCell;
 use std::ffi::CString;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use elara::ast::{ExportItem, Expr, FnDecl, Module, Pattern, PatternKind, StmtKind, VarDecl};
 use elara::compiler::{CompileError, CompiledModule, PatternBindError, compile_module};
@@ -117,6 +119,35 @@ pub fn assert_error(status: ElaraStatus, message: &str, src: &str) {
     assert_eq!(actual_status, status, "source={src}");
     let actual_message = last_source_error();
     assert_eq!(actual_message, message, "source={src}");
+}
+
+struct TempDirGuard(PathBuf);
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+pub fn with_temp_dir<T>(f: impl FnOnce(&Path) -> T) -> T {
+    static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+    let id = NEXT_ID.fetch_add(1, Ordering::SeqCst);
+    let directory = std::env::temp_dir().join(format!("elara-test-{}-{id}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(&directory).expect("create temporary directory");
+    let _guard = TempDirGuard(directory.clone());
+    f(&directory)
+}
+
+pub fn assert_no_bytes_leak(state: *mut elara::ElaraState) {
+    assert!(!state.is_null());
+    let recorded = elara::elara_get_bytes_allocated(state);
+    elara::elara_gc_collect(state);
+    let baseline = elara::elara_get_bytes_allocated(state);
+    assert_eq!(
+        baseline, recorded,
+        "bytes allocated changed after GC: recorded={recorded}, baseline={baseline}"
+    );
 }
 
 pub fn parse_ok(source: &str) -> Module {
