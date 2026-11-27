@@ -4,6 +4,7 @@ use core::ffi::CStr;
 use std::cell::RefCell;
 use std::ffi::CString;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use elara::ast::{ExportItem, Expr, FnDecl, Module, Pattern, PatternKind, StmtKind, VarDecl};
@@ -148,6 +149,55 @@ pub fn assert_no_bytes_leak(state: *mut elara::ElaraState) {
         baseline, recorded,
         "bytes allocated changed after GC: recorded={recorded}, baseline={baseline}"
     );
+}
+
+fn resolve_header_dir(header_dir: &Path) -> PathBuf {
+    if header_dir.is_absolute() || header_dir.exists() {
+        return header_dir.to_path_buf();
+    }
+    if let Ok(manifest) = std::env::var("CARGO_MANIFEST_DIR") {
+        let manifest_dir = Path::new(&manifest);
+        let candidate = manifest_dir.join(header_dir);
+        if candidate.exists() {
+            return candidate;
+        }
+        if let Some(parent) = manifest_dir.parent() {
+            let candidate = parent.join(header_dir);
+            if candidate.exists() {
+                return candidate;
+            }
+        }
+    }
+    header_dir.to_path_buf()
+}
+
+pub fn compile_c(source: &str, header_dir: &Path, cpp: bool) -> Result<(), String> {
+    let compiler = std::env::var("CC")
+        .ok()
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "cc".to_string());
+    let header_dir = resolve_header_dir(header_dir);
+    with_temp_dir(|directory| {
+        let extension = if cpp { "cpp" } else { "c" };
+        let source_path = directory.join(format!("header_check.{extension}"));
+        std::fs::write(&source_path, source)
+            .map_err(|error| format!("failed to write {}: {error}", source_path.display()))?;
+        let output = Command::new(&compiler)
+            .arg(if cpp { "-std=c++17" } else { "-std=c99" })
+            .args(["-Wall", "-Wextra", "-Werror", "-fsyntax-only", "-I"])
+            .arg(&header_dir)
+            .arg(&source_path)
+            .output()
+            .map_err(|error| format!("failed to run {compiler}: {error}"))?;
+        if output.status.success() {
+            Ok(())
+        } else {
+            Err(format!(
+                "{compiler} failed:\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            ))
+        }
+    })
 }
 
 pub fn parse_ok(source: &str) -> Module {
