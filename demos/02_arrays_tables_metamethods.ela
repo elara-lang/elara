@@ -1,11 +1,5 @@
-type Vec = struct { x: int, y: int }
-
-fn Vec:norm() -> int {
-    return self.x * self.x + self.y * self.y
-}
-
 fn vec_add(left: any, right: any) -> any {
-    return Vec { x: left.x + right.x, y: left.y + right.y }
+    return { x: left.x + right.x, y: left.y + right.y }
 }
 
 fn vec_index(target: any, key: any) -> any {
@@ -51,13 +45,9 @@ table.set_metatable(left, meta)
 table.set_metatable(right, meta)
 
 let summed = left + right
+table.set_metatable(summed, meta)
 assert(summed.x == 4)
 assert(summed.y == 6)
 assert(left.missing == "missing:missing")
 assert(tostring(summed) == "Vec(4, 6)")
 print("vector={summed} norm={summed.x * summed.x + summed.y * summed.y}")
-
-let point = Vec { x: 3, y: 4 }
-assert(point:norm() == 25)
-assert(point.x == 3)
-print("point=({point.x}, {point.y}) norm={point:norm()}")

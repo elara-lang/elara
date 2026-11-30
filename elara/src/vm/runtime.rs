@@ -245,6 +245,9 @@ impl<'a> Vm<'a> {
     }
 
     pub(super) fn import_module(&mut self, specifier: &str) -> Result<Value, RaisedError> {
+        if specifier == super::prelude::PRELUDE_IMPORT_KEY {
+            return self.prelude_module();
+        }
         let cache = &mut self.module_cache;
         let loader = self.module_loader.as_deref_mut();
         let result = match loader {

@@ -14,6 +14,7 @@ mod codegen;
 mod codegen_expr;
 mod codegen_match;
 mod codegen_module;
+mod codegen_program;
 mod defer;
 mod destructure;
 mod disasm;
@@ -268,6 +269,7 @@ fn compile_module_internal(
         tail_call: false,
     };
     Ok(CompiledModule {
+        module_ast: Some(module.clone()),
         bindings: compiler.module_bindings,
         functions: compiler.functions,
         assignments: compiler.module_assignments,

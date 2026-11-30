@@ -1,0 +1,186 @@
+use std::io::Write;
+
+use crate::stdlib::table::TableModule;
+use crate::value::{ObjString, ObjType, Value};
+use crate::vm::{ELARA_CAP_STDIO, RaisedError, Vm};
+
+use super::{PreludeContext, PreludeRuntime, canonical_type_name};
+
+pub(crate) const PRELUDE_IMPORT_KEY: &str = "\u{1f}prelude";
+
+const FN_PRINT: usize = 0;
+const FN_ASSERT: usize = 1;
+const FN_PANIC: usize = 2;
+const FN_TOSTRING: usize = 3;
+const FN_TYPE: usize = 4;
+const FN_BOOL: usize = 5;
+const FN_INT: usize = 6;
+const FN_FLOAT: usize = 7;
+const FN_TONUMBER: usize = 8;
+const TABLE_SET_METATABLE: usize = 9;
+const TABLE_GET_METATABLE: usize = 10;
+const TABLE_FREEZE: usize = 11;
+const TABLE_IS_FROZEN: usize = 12;
+
+fn native_error(error: crate::stdlib::table::TableError) -> RaisedError {
+    RaisedError::at(error.status, error.message, Value::NIL)
+}
+
+fn prelude_native(vm: &mut Vm<'_>, args: &[Value], data: usize) -> Result<Value, RaisedError> {
+    match data {
+        FN_PRINT => print_native(vm, args),
+        FN_ASSERT => assert_native(vm, args),
+        FN_PANIC => match args {
+            [payload] => Err(RaisedError::payload(*payload)),
+            _ => Err(RaisedError::runtime("panic expects 1 argument", Value::NIL)),
+        },
+        FN_TOSTRING => match args {
+            [value] => vm.format_value(*value),
+            _ => Err(RaisedError::runtime(
+                "tostring expects 1 argument",
+                Value::NIL,
+            )),
+        },
+        FN_TYPE => match args {
+            [value] => vm.new_string(canonical_type_name(*value).as_bytes()),
+            _ => Err(RaisedError::runtime("type expects 1 argument", Value::NIL)),
+        },
+        FN_BOOL => PreludeRuntime::new().to_bool(args),
+        FN_INT => {
+            let mut context = PreludeContext::new(
+                &mut *vm.alloc,
+                &mut *vm.all_objects,
+                &mut *vm.pool,
+                vm.gc_color,
+            );
+            PreludeRuntime::new().int(&mut context, args)
+        }
+        FN_FLOAT => PreludeRuntime::new().float(args),
+        FN_TONUMBER => {
+            let mut context = PreludeContext::new(
+                &mut *vm.alloc,
+                &mut *vm.all_objects,
+                &mut *vm.pool,
+                vm.gc_color,
+            );
+            PreludeRuntime::new().tonumber(&mut context, args)
+        }
+        TABLE_SET_METATABLE => TableModule::new().set_metatable(args).map_err(native_error),
+        TABLE_GET_METATABLE => TableModule::new().get_metatable(args).map_err(native_error),
+        TABLE_FREEZE => TableModule::new().freeze(args).map_err(native_error),
+        TABLE_IS_FROZEN => TableModule::new().is_frozen(args).map_err(native_error),
+        _ => Err(RaisedError::runtime("Unknown prelude native", Value::NIL)),
+    }
+}
+
+fn print_native(vm: &mut Vm<'_>, args: &[Value]) -> Result<Value, RaisedError> {
+    let capabilities = vm.module_cache.capabilities();
+    if capabilities & ELARA_CAP_STDIO == 0 {
+        return Err(RaisedError::runtime(
+            "print is disabled by sandbox capabilities",
+            Value::NIL,
+        ));
+    }
+    let mut output = String::new();
+    for (index, value) in args.iter().enumerate() {
+        if index > 0 {
+            output.push('\t');
+        }
+        let rendered = vm.format_value(*value)?;
+        // SAFETY: `format_value` returns a string value.
+        let bytes = unsafe { (*rendered.as_obj().cast::<ObjString>()).as_bytes() };
+        output.push_str(&String::from_utf8_lossy(bytes));
+    }
+    output.push('\n');
+    let stdout = std::io::stdout();
+    let mut lock = stdout.lock();
+    lock.write_all(output.as_bytes())
+        .map_err(|error| RaisedError::runtime(format!("print failed: {error}"), Value::NIL))?;
+    Ok(Value::NIL)
+}
+
+fn assert_native(vm: &mut Vm<'_>, args: &[Value]) -> Result<Value, RaisedError> {
+    match args {
+        [condition] => {
+            if condition.is_truthy() {
+                Ok(*condition)
+            } else {
+                let message = vm.new_string(b"Assertion failed")?;
+                Err(RaisedError::payload(message))
+            }
+        }
+        [condition, message] => {
+            if condition.is_truthy() {
+                Ok(*condition)
+            } else {
+                Err(RaisedError::payload(*message))
+            }
+        }
+        _ => Err(RaisedError::runtime(
+            "assert expects 1 or 2 arguments",
+            Value::NIL,
+        )),
+    }
+}
+
+impl Vm<'_> {
+    pub(crate) fn format_value(&mut self, value: Value) -> Result<Value, RaisedError> {
+        if let Some(metamethod) = crate::value::metamethods::lookup_metamethod(value, "__tostring")
+        {
+            let rendered = self.call_value(metamethod, &[value])?;
+            if !rendered.is_obj_type(ObjType::String) {
+                return Err(RaisedError::runtime(
+                    "__tostring must return a string",
+                    Value::NIL,
+                ));
+            }
+            return Ok(rendered);
+        }
+        let mut context = PreludeContext::new(
+            &mut *self.alloc,
+            &mut *self.all_objects,
+            &mut *self.pool,
+            self.gc_color,
+        );
+        PreludeRuntime::new().format_basic(&mut context, value)
+    }
+
+    pub(crate) fn prelude_module(&mut self) -> Result<Value, RaisedError> {
+        let entries = [
+            ("print", FN_PRINT),
+            ("assert", FN_ASSERT),
+            ("panic", FN_PANIC),
+            ("tostring", FN_TOSTRING),
+            ("type", FN_TYPE),
+            ("bool", FN_BOOL),
+            ("int", FN_INT),
+            ("float", FN_FLOAT),
+            ("tonumber", FN_TONUMBER),
+        ];
+        let mut values = Vec::new();
+        for (name, id) in entries {
+            let function = self.new_native(name, prelude_native, id)?;
+            let key = self.new_string(name.as_bytes())?;
+            values.push((key, function));
+        }
+        let table_functions = [
+            ("set_metatable", TABLE_SET_METATABLE),
+            ("get_metatable", TABLE_GET_METATABLE),
+            ("freeze", TABLE_FREEZE),
+            ("is_frozen", TABLE_IS_FROZEN),
+        ];
+        let mut table_entries = Vec::new();
+        for (name, id) in table_functions {
+            let function = self.new_native(&format!("table.{name}"), prelude_native, id)?;
+            let key = self.new_string(name.as_bytes())?;
+            table_entries.push((key, function));
+        }
+        let table_module = self.new_table(&table_entries)?;
+        values.push((self.new_string(b"table")?, table_module));
+        for module in ["math", "string", "array", "bit", "sys", "fiber", "gc"] {
+            let empty = self.new_table(&[])?;
+            values.push((self.new_string(module.as_bytes())?, empty));
+        }
+        self.new_table(&values)
+    }
+}

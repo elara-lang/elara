@@ -1,6 +1,7 @@
 use crate::ast::Span;
 
 use super::codegen::{emit_const_load, emit_control_flow_function, emit_expr_load};
+use super::codegen_program::emit_module_program;
 use super::opcode::{
     Instruction, OP_CLOSURE, OP_GETFIELD, OP_IMPORT, OP_LOADNIL, OP_NEWTABLE, OP_RETURN,
     OP_SETFIELD,
@@ -72,6 +73,8 @@ pub fn emit_module_sequence(
             }
         }
     }
+
+    emit_module_program(compiled, &mut builder, context)?;
 
     for export in compiled.runtime_exports() {
         let name_key = string_constant(&mut builder, context, &export.name, export.span)?;

@@ -21,6 +21,11 @@ fn elara_script_execution_reports_root_yield() {
 }
 
 #[test]
+fn source_execution_runs_top_level_statements_and_print() {
+    stdlib_cli_cases::script::source_execution_runs_top_level_statements_and_print();
+}
+
+#[test]
 fn repl_evaluates_expressions_prints_values_handles_continuations_and_errors() {
     stdlib_cli_cases::repl::repl_evaluates_expressions_prints_values_handles_continuations_and_errors();
 }

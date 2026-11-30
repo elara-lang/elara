@@ -14,9 +14,11 @@ use super::error::RaisedError;
 use super::module::ELARA_CAP_STDIO;
 
 mod conversions;
+mod native;
 mod registry;
 
 pub(crate) use conversions::{parse_float_text, parse_int_text};
+pub(crate) use native::PRELUDE_IMPORT_KEY;
 pub use registry::{
     PRELUDE_ENTRIES, PRELUDE_NAMES, PreludeBinding, PreludeEntry, PreludeEntryKind, PreludeRegistry,
 };

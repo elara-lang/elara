@@ -406,6 +406,7 @@ pub struct CompiledImport {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CompiledModule {
+    pub module_ast: Option<crate::ast::Module>,
     pub bindings: Vec<CompiledBinding>,
     pub functions: Vec<CompiledFunction>,
     pub assignments: Vec<CompiledAssignment>,

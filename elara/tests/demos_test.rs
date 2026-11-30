@@ -58,6 +58,10 @@ fn all_ela_demos_execute_identically_from_source_and_aot_bytecode() {
             "source demo {name} failed: {}",
             String::from_utf8_lossy(&source_output.stderr)
         );
+        assert!(
+            !source_output.stdout.is_empty(),
+            "source demo {name} produced no stdout"
+        );
         let elac_path = temp.join(format!("{name}.elac"));
         let compile_output = Command::new(env!("CARGO_BIN_EXE_elarac"))
             .arg("-o")
