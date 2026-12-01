@@ -1,0 +1,28 @@
+let cache = {}
+let weak_meta = { __mode: "v" }
+table.set_metatable(cache, weak_meta)
+let pinned = { label: "pinned" }
+cache["pinned"] = pinned
+
+fn store_ephemeral(target: any) {
+    let ephemeral = { label: "ephemeral" }
+    target["ephemeral"] = ephemeral
+}
+
+store_ephemeral(cache)
+gc.collect()
+let stepped = gc.step(0)
+let pinned_present = "pinned" in cache
+let ephemeral_present = "ephemeral" in cache
+let bytes_positive = gc.bytes_used() > 0
+assert(pinned_present)
+assert(not ephemeral_present)
+assert(type(stepped) == "bool")
+print("weak pinned={pinned_present} ephemeral={ephemeral_present} bytes_positive={bytes_positive}")
+
+let mixed = bit.band(4294967295, 2863311530)
+let shifted = bit.shl(281474976710656, 8)
+let rotated = bit.rol(1, 4)
+let swapped = bit.swap_bytes(72623859790382856)
+let ones = bit.count_ones(2863311530)
+print("boxed band={mixed} shifted={shifted} rotated={rotated} swapped={swapped} ones={ones}")

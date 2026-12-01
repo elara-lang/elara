@@ -1,0 +1,15 @@
+export const SCALE = 3
+
+export type Point = struct { x: int, y: int }
+
+fn Point:sum() -> int {
+    return self.x + self.y
+}
+
+export fn scale_value(x: int) -> int {
+    return x * SCALE
+}
+
+export fn make_point(x: int, y: int) -> Point {
+    return Point { x: x, y: y }
+}

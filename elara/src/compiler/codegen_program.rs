@@ -27,9 +27,14 @@ enum Slot {
     Const(ConstValue),
 }
 
+enum DeferAction {
+    Block(Block),
+    Close { register: u8, span: Span },
+}
+
 struct Scope {
     slots: BTreeMap<String, Slot>,
-    defers: Vec<Block>,
+    defers: Vec<DeferAction>,
 }
 
 struct LoopContext {
@@ -111,9 +116,67 @@ impl<'b, 'c, 'd> Emitter<'b, 'c, 'd> {
             slots: BTreeMap::new(),
             defers: Vec::new(),
         });
-        for block in scope.defers.into_iter().rev() {
-            self.emit_block(&block)?;
+        for defer in scope.defers.into_iter().rev() {
+            match defer {
+                DeferAction::Block(block) => self.emit_block(&block)?,
+                DeferAction::Close { register, span } => {
+                    self.emit_close_value(register, span)?;
+                }
+            }
         }
+        Ok(())
+    }
+
+    fn emit_close_value(&mut self, register: u8, span: Span) -> Result<(), CompileError> {
+        let line = span.line;
+        let saved = self.next_reg;
+        let call_reg = self.fresh_reg(span)?;
+        self.load_prelude_field("table", call_reg, span)?;
+        let getter_key = self.string_constant("get_metatable", span)?;
+        self.builder.emit(
+            Instruction::make_abc(
+                OP_GETFIELD,
+                call_reg,
+                call_reg,
+                u8::try_from(getter_key).unwrap_or(0),
+            ),
+            line,
+        );
+        self.reserve(call_reg.saturating_add(2));
+        self.builder.emit(
+            Instruction::make_abc(OP_MOVE, call_reg + 1, register, 0),
+            line,
+        );
+        self.builder
+            .emit(Instruction::make_abc(OP_CALL, call_reg, 2, 1), line);
+        self.builder
+            .emit(Instruction::make_abc(OP_TEST, call_reg, 0, 0), line);
+        let skip_meta = self.builder.emit(Instruction::make_sj(OP_JMP, 0), line);
+        let close_key = self.string_constant("__close", span)?;
+        self.builder.emit(
+            Instruction::make_abc(
+                OP_GETFIELD,
+                call_reg,
+                call_reg,
+                u8::try_from(close_key).unwrap_or(0),
+            ),
+            line,
+        );
+        self.builder
+            .emit(Instruction::make_abc(OP_TEST, call_reg, 0, 0), line);
+        let skip_close = self.builder.emit(Instruction::make_sj(OP_JMP, 0), line);
+        self.builder.emit(
+            Instruction::make_abc(OP_MOVE, call_reg + 1, register, 0),
+            line,
+        );
+        self.builder
+            .emit(Instruction::make_abc(OP_LOADNIL, call_reg + 2, 1, 0), line);
+        self.builder
+            .emit(Instruction::make_abc(OP_CALL, call_reg, 3, 0), line);
+        let end = self.builder.code.len() as u32;
+        patch_jump(self.builder, skip_meta, end);
+        patch_jump(self.builder, skip_close, end);
+        self.next_reg = saved;
         Ok(())
     }
 
@@ -1062,13 +1125,33 @@ impl<'b, 'c, 'd> Emitter<'b, 'c, 'd> {
                     self.emit_var_decl(var)?;
                 }
             }
-            StmtKind::Defer(defer) => {
-                if let DeferBody::Block(block) = &defer.body {
+            StmtKind::Defer(defer) => match &defer.body {
+                DeferBody::Block(block) => {
                     if let Some(scope) = self.scopes.last_mut() {
-                        scope.defers.push(block.clone());
+                        scope.defers.push(DeferAction::Block(block.clone()));
                     }
                 }
-            }
+                DeferBody::Var(var) => {
+                    let register = self.fresh_reg(var.span)?;
+                    if let Some(init) = &var.init {
+                        self.emit_expr(init, register)?;
+                    } else {
+                        self.builder.emit(
+                            Instruction::make_abc(OP_LOADNIL, register, 1, 0),
+                            var.span.line,
+                        );
+                    }
+                    if let PatternKind::Ident { name, .. } = &var.pattern.kind {
+                        self.bind_slot(name.clone(), Slot::Reg(register));
+                    }
+                    if let Some(scope) = self.scopes.last_mut() {
+                        scope.defers.push(DeferAction::Close {
+                            register,
+                            span: defer.span,
+                        });
+                    }
+                }
+            },
             StmtKind::Return(value) => {
                 if !self.is_function {
                     return Err(self.error("return outside function", statement.span));
@@ -1595,14 +1678,21 @@ pub fn emit_module_program(
     compiled: &CompiledModule,
     builder: &mut ProtoBuilder,
     context: &mut ProtoContext<'_>,
-) -> Result<(), CompileError> {
+) -> Result<BTreeMap<String, u8>, CompileError> {
     let Some(module) = compiled.module_ast.as_ref() else {
-        return Ok(());
+        return Ok(BTreeMap::new());
     };
     let mut max_compiled_register = 1u8;
     for binding in &compiled.bindings {
         if let Some(register) = binding.register {
             max_compiled_register = max_compiled_register.max(register);
+        }
+    }
+    for import in &compiled.imports {
+        for binding in &import.bindings {
+            if let Some(register) = binding.register {
+                max_compiled_register = max_compiled_register.max(register);
+            }
         }
     }
     let start = max_compiled_register.saturating_add(1).max(2);
@@ -1614,6 +1704,17 @@ pub fn emit_module_program(
         start,
         false,
     );
+    for import in &compiled.imports {
+        for binding in &import.bindings {
+            if binding.kind != crate::compiler::CompiledImportBindingKind::Type
+                && let Some(register) = binding.register
+            {
+                emitter.bind_slot(binding.local_name.clone(), Slot::Reg(register));
+                emitter.max_reg = emitter.max_reg.max(register + 1);
+                emitter.next_reg = emitter.next_reg.max(register + 1);
+            }
+        }
+    }
     for statement in &module.statements {
         let var = match &statement.kind {
             StmtKind::Var(var) => Some(var.as_ref()),
@@ -1625,8 +1726,15 @@ pub fn emit_module_program(
         };
         if let Some(var) = var
             && let PatternKind::Ident { name, .. } = &var.pattern.kind
-            && !matches!(var.kind, crate::ast::BindingKind::Const)
         {
+            if matches!(var.kind, crate::ast::BindingKind::Const) {
+                if let Some(init) = &var.init
+                    && let Some(value) = fold_constant_expr(init)
+                {
+                    emitter.bind_slot(name.clone(), Slot::Const(value));
+                }
+                continue;
+            }
             let register = compiled
                 .bindings
                 .iter()
@@ -1639,6 +1747,7 @@ pub fn emit_module_program(
         }
     }
     let mut hoisted_functions = Vec::new();
+    let mut function_registers = BTreeMap::new();
     for statement in &module.statements {
         let decl = match &statement.kind {
             StmtKind::Fn(decl) => Some(decl.as_ref()),
@@ -1654,6 +1763,7 @@ pub fn emit_module_program(
         {
             let register = emitter.fresh_reg(decl.span)?;
             emitter.bind_slot(decl.name.clone(), Slot::Reg(register));
+            function_registers.insert(decl.name.clone(), register);
             hoisted_functions.push((decl.clone(), register));
         }
     }
@@ -1675,18 +1785,27 @@ pub fn emit_module_program(
         );
     }
     for statement in &module.statements {
-        match &statement.kind {
-            StmtKind::Fn(_) | StmtKind::Export(_) | StmtKind::Import(_) | StmtKind::Type(_) => {}
-            _ => {
-                let saved = emitter.next_reg;
-                emitter.emit_statement(statement)?;
-                if !matches!(statement.kind, StmtKind::Var(_)) {
-                    emitter.next_reg = saved;
-                }
+        let is_declaration = match &statement.kind {
+            StmtKind::Var(_) => true,
+            StmtKind::Export(export) => matches!(&export.item, crate::ast::ExportItem::Var(_)),
+            _ => false,
+        };
+        let emit = match &statement.kind {
+            StmtKind::Fn(_) | StmtKind::Import(_) | StmtKind::Type(_) => false,
+            StmtKind::Export(export) => {
+                matches!(&export.item, crate::ast::ExportItem::Var(_))
+            }
+            _ => true,
+        };
+        if emit {
+            let saved = emitter.next_reg;
+            emitter.emit_statement(statement)?;
+            if !is_declaration {
+                emitter.next_reg = saved;
             }
         }
     }
     emitter.pop_scope()?;
     drop(emitter);
-    Ok(())
+    Ok(function_registers)
 }

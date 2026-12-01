@@ -1,6 +1,8 @@
 use std::io::Write;
 
 use crate::status::ElaraStatus;
+use crate::stdlib::bit::{BitContext, BitError, BitModule};
+use crate::stdlib::gc::{GcContext, GcError, GcModule};
 use crate::stdlib::table::TableModule;
 use crate::value::{GcHeader, ObjString, ObjType, Value};
 use crate::vm::runtime::NativeFiberState;
@@ -28,9 +30,83 @@ const TABLE_IS_FROZEN: usize = 12;
 const FIBER_CREATE: usize = 13;
 const FIBER_RESUME: usize = 14;
 const FIBER_STATUS: usize = 15;
+const BIT_BAND: usize = 16;
+const BIT_BOR: usize = 17;
+const BIT_BXOR: usize = 18;
+const BIT_BNOT: usize = 19;
+const BIT_SHL: usize = 20;
+const BIT_SHR: usize = 21;
+const BIT_USHR: usize = 22;
+const BIT_ROL: usize = 23;
+const BIT_ROR: usize = 24;
+const BIT_SWAP_BYTES: usize = 25;
+const BIT_COUNT_ONES: usize = 26;
+const BIT_LEADING_ZEROS: usize = 27;
+const BIT_TRAILING_ZEROS: usize = 28;
+const GC_COLLECT: usize = 29;
+const GC_STEP: usize = 30;
+const GC_BYTES_USED: usize = 31;
+const GC_PAUSE_BUDGET: usize = 32;
+const GC_SET_PAUSE_BUDGET: usize = 33;
 
 fn native_error(error: crate::stdlib::table::TableError) -> RaisedError {
     RaisedError::at(error.status, error.message, Value::NIL)
+}
+
+fn bit_error(error: BitError) -> RaisedError {
+    RaisedError::at(error.status, error.message, Value::NIL)
+}
+
+fn gc_error(error: GcError) -> RaisedError {
+    RaisedError::at(error.status, error.message, Value::NIL)
+}
+
+fn bit_native(vm: &mut Vm<'_>, args: &[Value], data: usize) -> Result<Value, RaisedError> {
+    let module = BitModule::new();
+    let mut context = BitContext::new(
+        &mut *vm.alloc,
+        &mut *vm.all_objects,
+        &mut *vm.pool,
+        vm.gc_color,
+    );
+    let result = match data {
+        BIT_BAND => module.band(&mut context, args),
+        BIT_BOR => module.bor(&mut context, args),
+        BIT_BXOR => module.bxor(&mut context, args),
+        BIT_BNOT => module.bnot(&mut context, args),
+        BIT_SHL => module.shl(&mut context, args),
+        BIT_SHR => module.shr(&mut context, args),
+        BIT_USHR => module.ushr(&mut context, args),
+        BIT_ROL => module.rol(&mut context, args),
+        BIT_ROR => module.ror(&mut context, args),
+        BIT_SWAP_BYTES => module.swap_bytes(&mut context, args),
+        BIT_COUNT_ONES => module.count_ones(&mut context, args),
+        BIT_LEADING_ZEROS => module.leading_zeros(&mut context, args),
+        BIT_TRAILING_ZEROS => module.trailing_zeros(&mut context, args),
+        _ => unreachable!(),
+    };
+    result.map_err(bit_error)
+}
+
+fn gc_native(vm: &mut Vm<'_>, args: &[Value], data: usize) -> Result<Value, RaisedError> {
+    let module = GcModule::new();
+    let roots = vm.gc_root_values();
+    let mut context = GcContext::new(
+        &mut *vm.alloc,
+        &mut *vm.all_objects,
+        &mut *vm.pool,
+        vm.gc_color,
+    );
+    context.roots = roots;
+    let result = match data {
+        GC_COLLECT => module.collect(&mut context, args),
+        GC_STEP => module.step(&mut context, args),
+        GC_BYTES_USED => module.bytes_used(&mut context, args),
+        GC_PAUSE_BUDGET => module.pause_budget(&context, args),
+        GC_SET_PAUSE_BUDGET => module.set_pause_budget(&mut context, args),
+        _ => unreachable!(),
+    };
+    result.map_err(gc_error)
 }
 
 fn prelude_native(vm: &mut Vm<'_>, args: &[Value], data: usize) -> Result<Value, RaisedError> {
@@ -79,6 +155,8 @@ fn prelude_native(vm: &mut Vm<'_>, args: &[Value], data: usize) -> Result<Value,
         FIBER_CREATE => fiber_create(vm, args),
         FIBER_RESUME => fiber_resume(vm, args),
         FIBER_STATUS => fiber_status(vm, args),
+        BIT_BAND..=BIT_TRAILING_ZEROS => bit_native(vm, args, data),
+        GC_COLLECT..=GC_SET_PAUSE_BUDGET => gc_native(vm, args, data),
         _ => Err(RaisedError::runtime("Unknown prelude native", Value::NIL)),
     }
 }
@@ -379,7 +457,45 @@ impl Vm<'_> {
         }
         let fiber_module = self.new_table(&fiber_entries)?;
         values.push((self.new_string(b"fiber")?, fiber_module));
-        for module in ["math", "string", "array", "bit", "sys", "gc"] {
+        let bit_functions = [
+            ("band", BIT_BAND),
+            ("bor", BIT_BOR),
+            ("bxor", BIT_BXOR),
+            ("bnot", BIT_BNOT),
+            ("shl", BIT_SHL),
+            ("shr", BIT_SHR),
+            ("ushr", BIT_USHR),
+            ("rol", BIT_ROL),
+            ("ror", BIT_ROR),
+            ("swap_bytes", BIT_SWAP_BYTES),
+            ("count_ones", BIT_COUNT_ONES),
+            ("leading_zeros", BIT_LEADING_ZEROS),
+            ("trailing_zeros", BIT_TRAILING_ZEROS),
+        ];
+        let mut bit_entries = Vec::new();
+        for (name, id) in bit_functions {
+            let function = self.new_native(&format!("bit.{name}"), prelude_native, id)?;
+            let key = self.new_string(name.as_bytes())?;
+            bit_entries.push((key, function));
+        }
+        let bit_module = self.new_table(&bit_entries)?;
+        values.push((self.new_string(b"bit")?, bit_module));
+        let gc_functions = [
+            ("collect", GC_COLLECT),
+            ("step", GC_STEP),
+            ("bytes_used", GC_BYTES_USED),
+            ("pause_budget", GC_PAUSE_BUDGET),
+            ("set_pause_budget", GC_SET_PAUSE_BUDGET),
+        ];
+        let mut gc_entries = Vec::new();
+        for (name, id) in gc_functions {
+            let function = self.new_native(&format!("gc.{name}"), prelude_native, id)?;
+            let key = self.new_string(name.as_bytes())?;
+            gc_entries.push((key, function));
+        }
+        let gc_module = self.new_table(&gc_entries)?;
+        values.push((self.new_string(b"gc")?, gc_module));
+        for module in ["math", "string", "array", "sys"] {
             let empty = self.new_table(&[])?;
             values.push((self.new_string(module.as_bytes())?, empty));
         }
