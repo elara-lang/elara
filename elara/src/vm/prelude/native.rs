@@ -1,8 +1,12 @@
 use std::io::Write;
 
+use crate::status::ElaraStatus;
 use crate::stdlib::table::TableModule;
-use crate::value::{ObjString, ObjType, Value};
-use crate::vm::{ELARA_CAP_STDIO, RaisedError, Vm};
+use crate::value::{GcHeader, ObjString, ObjType, Value};
+use crate::vm::runtime::NativeFiberState;
+use crate::vm::{
+    ELARA_CAP_STDIO, FiberStatus, ObjClosure, ObjFiber, RaisedError, Vm, is_catchable_status,
+};
 
 use super::{PreludeContext, PreludeRuntime, canonical_type_name};
 
@@ -21,6 +25,9 @@ const TABLE_SET_METATABLE: usize = 9;
 const TABLE_GET_METATABLE: usize = 10;
 const TABLE_FREEZE: usize = 11;
 const TABLE_IS_FROZEN: usize = 12;
+const FIBER_CREATE: usize = 13;
+const FIBER_RESUME: usize = 14;
+const FIBER_STATUS: usize = 15;
 
 fn native_error(error: crate::stdlib::table::TableError) -> RaisedError {
     RaisedError::at(error.status, error.message, Value::NIL)
@@ -69,7 +76,189 @@ fn prelude_native(vm: &mut Vm<'_>, args: &[Value], data: usize) -> Result<Value,
         TABLE_GET_METATABLE => TableModule::new().get_metatable(args).map_err(native_error),
         TABLE_FREEZE => TableModule::new().freeze(args).map_err(native_error),
         TABLE_IS_FROZEN => TableModule::new().is_frozen(args).map_err(native_error),
+        FIBER_CREATE => fiber_create(vm, args),
+        FIBER_RESUME => fiber_resume(vm, args),
+        FIBER_STATUS => fiber_status(vm, args),
         _ => Err(RaisedError::runtime("Unknown prelude native", Value::NIL)),
+    }
+}
+
+fn oom() -> RaisedError {
+    RaisedError::at(ElaraStatus::ErrOom, "Out of memory", Value::NIL)
+}
+
+fn fiber_create(vm: &mut Vm<'_>, args: &[Value]) -> Result<Value, RaisedError> {
+    if args.len() != 1 {
+        return Err(RaisedError::runtime(
+            "fiber.create expects 1 argument",
+            Value::NIL,
+        ));
+    }
+    let callable = args[0];
+    if !callable.is_obj_type(ObjType::Closure) && !callable.is_obj_type(ObjType::NativeFn) {
+        return Err(RaisedError::runtime(
+            "fiber.create expects a function",
+            Value::NIL,
+        ));
+    }
+    let fixed_params = if callable.is_obj_type(ObjType::Closure) {
+        let closure = callable.as_obj().cast::<ObjClosure>();
+        // SAFETY: The value tag was verified as ObjType::Closure.
+        let proto = unsafe { (*closure).proto };
+        if proto.is_null() {
+            0
+        } else {
+            // SAFETY: `proto` is a live ObjProto owned by the closure.
+            unsafe { (*proto).num_params }
+        }
+    } else {
+        0
+    };
+    if fixed_params > 1 {
+        return Err(RaisedError::runtime(
+            "fiber function must take zero or one parameter",
+            Value::NIL,
+        ));
+    }
+    let fiber = ObjFiber::new(&mut *vm.alloc, &mut *vm.all_objects, vm.gc_color).ok_or_else(oom)?;
+    let pointer = fiber.as_ptr();
+    // SAFETY: `pointer` is a freshly allocated live ObjFiber.
+    unsafe {
+        (*pointer).status = FiberStatus::Suspended;
+    }
+    vm.native_fibers.insert(
+        pointer as usize,
+        NativeFiberState {
+            callable,
+            suspended: None,
+            fixed_params,
+        },
+    );
+    Ok(Value::from_obj(fiber.cast::<GcHeader>(), ObjType::Fiber))
+}
+
+fn fiber_status(vm: &mut Vm<'_>, args: &[Value]) -> Result<Value, RaisedError> {
+    if args.len() != 1 {
+        return Err(RaisedError::runtime(
+            "fiber.status expects 1 argument",
+            Value::NIL,
+        ));
+    }
+    if !args[0].is_obj_type(ObjType::Fiber) {
+        return Err(RaisedError::runtime(
+            "fiber.status expects a fiber",
+            Value::NIL,
+        ));
+    }
+    let pointer = args[0].as_obj().cast::<ObjFiber>();
+    // SAFETY: The value tag was verified as ObjType::Fiber.
+    let status = unsafe { (*pointer).status };
+    let name = match status {
+        FiberStatus::Suspended => "suspended",
+        FiberStatus::Running => "running",
+        FiberStatus::Normal => "normal",
+        FiberStatus::Dead => "dead",
+    };
+    vm.new_string(name.as_bytes())
+}
+
+fn fiber_resume(vm: &mut Vm<'_>, args: &[Value]) -> Result<Value, RaisedError> {
+    if args.is_empty() || args.len() > 2 {
+        return Err(RaisedError::runtime(
+            "fiber.resume expects 1 or 2 arguments",
+            Value::NIL,
+        ));
+    }
+    if !args[0].is_obj_type(ObjType::Fiber) {
+        return Err(RaisedError::runtime(
+            "fiber.resume expects a fiber",
+            Value::NIL,
+        ));
+    }
+    let pointer = args[0].as_obj().cast::<ObjFiber>();
+    // SAFETY: The value tag was verified as ObjType::Fiber.
+    let status = unsafe { (*pointer).status };
+    if status != FiberStatus::Suspended {
+        return Err(RaisedError::runtime(
+            "Cannot resume non-suspended fiber",
+            Value::NIL,
+        ));
+    }
+    let key = pointer as usize;
+    let Some(mut state) = vm.native_fibers.remove(&key) else {
+        return Err(RaisedError::runtime(
+            "Cannot resume non-suspended fiber",
+            Value::NIL,
+        ));
+    };
+    let resume_value = args.get(1).copied().unwrap_or(Value::NIL);
+    // SAFETY: `pointer` is a live ObjFiber.
+    unsafe {
+        (*pointer).status = FiberStatus::Running;
+    }
+    let previous_boundary = vm.fiber_boundary_depth;
+    vm.fiber_boundary_depth = Some(vm.frames.len());
+    let outcome = if let Some(suspended) = state.suspended.take() {
+        vm.resume_suspended(
+            suspended,
+            if state.fixed_params == 0 {
+                Value::NIL
+            } else {
+                resume_value
+            },
+        )
+    } else if state.fixed_params == 0 {
+        vm.call_value(state.callable, &[])
+    } else {
+        vm.call_value(state.callable, std::slice::from_ref(&resume_value))
+    };
+    vm.fiber_boundary_depth = previous_boundary;
+    match outcome {
+        Ok(value) => {
+            // SAFETY: `pointer` is a live ObjFiber.
+            unsafe {
+                (*pointer).status = FiberStatus::Dead;
+            }
+            vm.new_tuple(&[Value::TRUE, value])
+        }
+        Err(error) if error.status == ElaraStatus::Yield => {
+            let Some(suspended) = vm.suspended_execution.take() else {
+                // SAFETY: `pointer` is a live ObjFiber.
+                unsafe {
+                    (*pointer).status = FiberStatus::Dead;
+                }
+                return Err(RaisedError::runtime(
+                    "Fiber yielded across nested call",
+                    Value::NIL,
+                ));
+            };
+            state.suspended = Some(suspended);
+            vm.native_fibers.insert(key, state);
+            // SAFETY: `pointer` is a live ObjFiber.
+            unsafe {
+                (*pointer).status = FiberStatus::Suspended;
+            }
+            vm.new_tuple(&[Value::TRUE, error.payload])
+        }
+        Err(error) if is_catchable_status(error.status) => {
+            // SAFETY: `pointer` is a live ObjFiber.
+            unsafe {
+                (*pointer).status = FiberStatus::Dead;
+            }
+            let payload = if error.payload.is_nil() {
+                vm.new_string(error.message.as_bytes())?
+            } else {
+                error.payload
+            };
+            vm.new_tuple(&[Value::FALSE, payload])
+        }
+        Err(error) => {
+            // SAFETY: `pointer` is a live ObjFiber.
+            unsafe {
+                (*pointer).status = FiberStatus::Dead;
+            }
+            Err(error)
+        }
     }
 }
 
@@ -177,7 +366,20 @@ impl Vm<'_> {
         }
         let table_module = self.new_table(&table_entries)?;
         values.push((self.new_string(b"table")?, table_module));
-        for module in ["math", "string", "array", "bit", "sys", "fiber", "gc"] {
+        let fiber_functions = [
+            ("create", FIBER_CREATE),
+            ("resume", FIBER_RESUME),
+            ("status", FIBER_STATUS),
+        ];
+        let mut fiber_entries = Vec::new();
+        for (name, id) in fiber_functions {
+            let function = self.new_native(&format!("fiber.{name}"), prelude_native, id)?;
+            let key = self.new_string(name.as_bytes())?;
+            fiber_entries.push((key, function));
+        }
+        let fiber_module = self.new_table(&fiber_entries)?;
+        values.push((self.new_string(b"fiber")?, fiber_module));
+        for module in ["math", "string", "array", "bit", "sys", "gc"] {
             let empty = self.new_table(&[])?;
             values.push((self.new_string(module.as_bytes())?, empty));
         }

@@ -108,6 +108,12 @@ pub struct SuspendedExecution {
     pub resume_reg: u8,
 }
 
+pub(crate) struct NativeFiberState {
+    pub callable: Value,
+    pub suspended: Option<SuspendedExecution>,
+    pub fixed_params: u8,
+}
+
 pub struct Vm<'a> {
     pub alloc: &'a mut GcAllocator,
     pub all_objects: &'a mut *mut GcHeader,
@@ -118,6 +124,8 @@ pub struct Vm<'a> {
     pub gas_remaining: i64,
     pub module_cache: ModuleCache,
     pub module_loader: Option<Box<dyn RuntimeModuleLoader>>,
+    pub(crate) native_fibers: BTreeMap<usize, NativeFiberState>,
+    pub(crate) fiber_boundary_depth: Option<usize>,
     pub debug: DebugState,
     pub(super) frames: Vec<ActiveFrame>,
     pub(super) open_upvalues: Vec<OpenUpvalue>,
@@ -151,6 +159,8 @@ impl<'a> Vm<'a> {
             gas_remaining: 0,
             module_cache: ModuleCache::new(ELARA_CAP_ALL),
             module_loader: None,
+            native_fibers: BTreeMap::new(),
+            fiber_boundary_depth: None,
             debug: DebugState::new(),
             frames: Vec::new(),
             open_upvalues: Vec::new(),

@@ -1,0 +1,31 @@
+fn make_adder(base: int) -> any {
+    return fn(offset: int) { return base + offset }
+}
+
+let add_five = make_adder(5)
+print("closure={add_five(7)}")
+
+fn make_capturers() -> any {
+    var fns = []
+    for value in [1, 2, 3] {
+        fns[#fns] = fn() { return value }
+    }
+    return fns
+}
+
+let fns = make_capturers()
+print("captured={fns[0]()},{fns[1]()},{fns[2]()}")
+
+let (arity_ok, arity_message) = pcall(fn(a, b) { return a + b }, 1)
+assert(not arity_ok)
+print("arity ok={arity_ok} message={arity_message}")
+
+fn countdown(n: int, acc: int) -> int {
+    if n == 0 {
+        return acc
+    }
+    return countdown(n - 1, acc + 1)
+}
+
+let total = countdown(1000000, 0)
+print("tail={total}")

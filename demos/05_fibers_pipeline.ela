@@ -1,0 +1,39 @@
+fn stage_one(input: int) -> int {
+    let received = yield(input + 1)
+    return received * 2
+}
+
+fn stage_two(input: int) -> int {
+    let received = yield(input + 2)
+    return received + 3
+}
+
+fn stage_three(input: int) -> int {
+    let received = yield(input * 2)
+    return received - 1
+}
+
+let first = fiber.create(stage_one)
+let (ok1, out1) = fiber.resume(first, 4)
+print("stage1 ok={ok1} out={out1} status={fiber.status(first)}")
+let (ok1b, out1b) = fiber.resume(first, 10)
+print("stage1 finish ok={ok1b} out={out1b} status={fiber.status(first)}")
+
+let pipeline_one = fiber.create(stage_one)
+let pipeline_two = fiber.create(stage_two)
+let pipeline_three = fiber.create(stage_three)
+let (_, p1) = fiber.resume(pipeline_one, 1)
+let (_, p2) = fiber.resume(pipeline_two, p1)
+let (_, p3) = fiber.resume(pipeline_three, p2)
+print("pipeline={p1},{p2},{p3}")
+let (_, p2_done) = fiber.resume(pipeline_two, p3)
+print("pipeline_two={p2_done} status={fiber.status(pipeline_two)}")
+print("pipeline statuses suspended={fiber.status(pipeline_one)} dead={fiber.status(pipeline_two)}")
+
+fn failing_fiber() -> any {
+    panic("fiber failed")
+}
+
+let failing = fiber.create(failing_fiber)
+let (ok, message) = fiber.resume(failing, nil)
+print("fiber error ok={ok} message={message} status={fiber.status(failing)}")

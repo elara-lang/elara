@@ -279,7 +279,10 @@ impl<'a> Vm<'a> {
         );
         if let Err(error) = &result
             && error.status == ElaraStatus::Yield
-            && self.frames.len() == 1
+            && (self.frames.len() == 1
+                || self
+                    .fiber_boundary_depth
+                    .is_some_and(|depth| self.frames.len() == depth + 1))
         {
             let pc = self.frames.last().map(|frame| frame.pc).unwrap_or(0);
             let resume_reg = self.last_yield_dest.unwrap_or(0);
@@ -421,7 +424,10 @@ impl<'a> Vm<'a> {
             let result = self.run_loop(proto, current_closure, frame_id, &mut regs, &varargs, 0);
             if let Err(error) = &result
                 && error.status == ElaraStatus::Yield
-                && self.frames.len() == 1
+                && (self.frames.len() == 1
+                    || self
+                        .fiber_boundary_depth
+                        .is_some_and(|depth| self.frames.len() == depth + 1))
             {
                 let pc = self.frames.last().map(|frame| frame.pc).unwrap_or(0);
                 let resume_reg = self.last_yield_dest.unwrap_or(0);
@@ -893,6 +899,11 @@ impl<'a> Vm<'a> {
                     let (frame_id, regs_ptr, reg_count, parent_closure) =
                         (frame.id, frame.regs, frame.reg_count, frame.closure);
                     let new_closure = self.allocate_closure(child)?;
+                    let value = Value::from_obj(
+                        NonNull::new(new_closure.cast::<GcHeader>()).expect("non-null"),
+                        ObjType::Closure,
+                    );
+                    set_reg(regs, a, value)?;
                     // SAFETY: `child` is a live ObjProto with upvalue descriptors.
                     let upvalue_count = unsafe { (*child).upvalue_count as usize };
                     for index in 0..upvalue_count {
@@ -919,11 +930,6 @@ impl<'a> Vm<'a> {
                         // SAFETY: `new_closure` owns `upvalue_count` pointers.
                         unsafe { *(*new_closure).upvalues.add(index) = upvalue };
                     }
-                    let value = Value::from_obj(
-                        NonNull::new(new_closure.cast::<GcHeader>()).expect("non-null"),
-                        ObjType::Closure,
-                    );
-                    set_reg(regs, a, value)?;
                 }
                 OP_ARRAYSPREAD => {
                     let array = reg(regs, a)?;
