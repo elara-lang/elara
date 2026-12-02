@@ -97,3 +97,115 @@ fn all_ela_demos_execute_identically_from_source_and_aot_bytecode() {
     }
     let _ = fs::remove_dir_all(&temp);
 }
+
+fn ensure_release_artifacts() {
+    let root = repo_root();
+    let required = [
+        root.join("target/release/elara"),
+        root.join("target/release/libelara.a"),
+    ];
+    if required.iter().all(|path| path.is_file()) {
+        return;
+    }
+    let output = Command::new("make")
+        .arg("build-linux")
+        .current_dir(&root)
+        .output()
+        .expect("run make build-linux");
+    assert!(
+        output.status.success(),
+        "make build-linux failed:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn c_ffi_demo_compiles_and_passes_host_assertions() {
+    ensure_release_artifacts();
+    let root = repo_root();
+    let temp = temp_directory("c_ffi_demo");
+    let binary = temp.join("elara_ffi_demo");
+    let compiler = std::env::var("CC").unwrap_or_else(|_| "cc".to_string());
+    let output = Command::new(&compiler)
+        .args(["-std=c99", "-Wall", "-Wextra", "-Werror", "-I"])
+        .arg(root.join("elara/include"))
+        .arg(root.join("demos/09_c_ffi_sandbox_host.c"))
+        .arg(root.join("target/release/libelara.a"))
+        .args(["-lm", "-lpthread", "-ldl", "-o"])
+        .arg(&binary)
+        .output()
+        .expect("compile C FFI demo");
+    assert!(
+        output.status.success(),
+        "C FFI demo build failed:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let run = Command::new(&binary).output().expect("run C FFI demo");
+    assert!(
+        run.status.success(),
+        "C FFI demo failed:\n{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&run.stdout).contains("C99 FFI host demo passed"),
+        "{}",
+        String::from_utf8_lossy(&run.stdout)
+    );
+    let _ = fs::remove_dir_all(&temp);
+}
+
+#[test]
+fn native_library_demo_loads_with_lib_and_is_hidden_under_sandbox() {
+    ensure_release_artifacts();
+    let root = repo_root();
+    let temp = temp_directory("native_demo");
+    let native_dir = temp.join("elara_native");
+    fs::create_dir_all(&native_dir).expect("create native demo dir");
+    let library_path = native_dir.join("native_demo.so");
+    let compiler = std::env::var("CC").unwrap_or_else(|_| "cc".to_string());
+    let output = Command::new(&compiler)
+        .args(["-shared", "-fPIC", "-I"])
+        .arg(root.join("elara/include"))
+        .arg(root.join("demos/10_native_library.c"))
+        .arg("-o")
+        .arg(&library_path)
+        .output()
+        .expect("compile native demo library");
+    assert!(
+        output.status.success(),
+        "native demo build failed:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let elara = root.join("target/release/elara");
+    let script = root.join("demos/10_native_library.ela");
+    let run = Command::new(&elara)
+        .arg("--lib")
+        .arg(&native_dir)
+        .arg(&script)
+        .output()
+        .expect("run native demo");
+    assert!(
+        run.status.success(),
+        "native demo failed:\n{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&run.stdout).contains("native value=42 message=hello, Elara"),
+        "{}",
+        String::from_utf8_lossy(&run.stdout)
+    );
+    let sandboxed = Command::new(&elara)
+        .arg("--sandbox")
+        .arg("--lib")
+        .arg(&native_dir)
+        .arg(&script)
+        .output()
+        .expect("run sandboxed native demo");
+    assert!(!sandboxed.status.success(), "sandbox must hide native_demo");
+    assert!(
+        String::from_utf8_lossy(&sandboxed.stderr).contains("Module not found: 'native_demo'"),
+        "{}",
+        String::from_utf8_lossy(&sandboxed.stderr)
+    );
+    let _ = fs::remove_dir_all(&temp);
+}

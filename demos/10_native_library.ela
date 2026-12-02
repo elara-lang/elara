@@ -1,0 +1,5 @@
+import "native_demo" as native
+
+assert(native.VALUE == 42)
+let message = native.greet("Elara")
+print("native value={native.VALUE} message={message}")
