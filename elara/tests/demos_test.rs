@@ -209,3 +209,24 @@ fn native_library_demo_loads_with_lib_and_is_hidden_under_sandbox() {
     );
     let _ = fs::remove_dir_all(&temp);
 }
+
+#[test]
+fn run_demos_script_succeeds_and_prints_exact_success_line() {
+    ensure_release_artifacts();
+    let root = repo_root();
+    let script = root.join("demos/run_demos.sh");
+    let output = Command::new(&script)
+        .current_dir(&root)
+        .output()
+        .expect("run demo script");
+    assert!(
+        output.status.success(),
+        "demo script failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "All 10 Elara demos passed (source + AOT .elac + C99 FFI + native library)\n"
+    );
+}
