@@ -99,3 +99,54 @@ fn docs_code_blocks_and_commands_match_between_languages() {
         );
     }
 }
+
+#[test]
+fn language_reference_covers_every_keyword_type_operator_and_stdlib_module_name() {
+    let reference = read("docs/language-reference.md");
+    for keyword in [
+        "and", "as", "break", "const", "continue", "defer", "else", "enum", "export", "false",
+        "fn", "for", "if", "import", "in", "let", "loop", "match", "nil", "not", "or", "return",
+        "self", "struct", "true", "type", "var", "while", "yield",
+    ] {
+        assert!(
+            reference.contains(&format!("`{keyword}`")) || reference.contains(keyword),
+            "missing keyword {keyword}"
+        );
+    }
+    for ty in [
+        "any", "nil", "bool", "int", "float", "string", "array", "table", "tuple", "function",
+        "fiber", "userdata", "struct", "enum",
+    ] {
+        assert!(reference.contains(ty), "missing type {ty}");
+    }
+    for operator in [
+        "+", "-", "*", "/", "%", "**", "&", "|", "^", "<<", ">>", "==", "!=", "<", "<=", ">", ">=",
+        "and", "or", "not", "??", "?:", "in", "#", "=", "+=", "-=", "*=", "/=", "%=", "**=", "&=",
+        "|=", "^=", "<<=", ">>=", "..", "..=", "...", "->",
+    ] {
+        assert!(reference.contains(operator), "missing operator {operator}");
+    }
+    for module in [
+        "math", "string", "array", "table", "bit", "sys", "fiber", "gc",
+    ] {
+        assert!(reference.contains(module), "missing stdlib module {module}");
+    }
+    for flag in [
+        "-e",
+        "--gas",
+        "--mem-limit",
+        "--sandbox",
+        "--lib",
+        "--disasm",
+        "--version",
+        "-v",
+        "--help",
+        "-h",
+        "--",
+        "-o",
+        "--strip",
+        "--check",
+    ] {
+        assert!(reference.contains(flag), "missing CLI flag {flag}");
+    }
+}
