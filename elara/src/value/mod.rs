@@ -14,6 +14,6 @@ pub use objects::{
 };
 pub use ops::{float_to_exact_i64, hash_u64, int_eq_float};
 pub use string::{
-    ELARA_SHORT_STR_MAX, FNV1A_OFFSET_BASIS, FNV1A_PRIME, ObjString, STR_FLAG_HAS_HASH,
+    ELARA_SHORT_STR_MAX, FNV1A_OFFSET_BASIS, FNV1A_PRIME, InternPool, ObjString, STR_FLAG_HAS_HASH,
     STR_FLAG_INTERNED, fnv1a_hash,
 };
