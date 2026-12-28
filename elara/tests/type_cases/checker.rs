@@ -1,6 +1,4 @@
-mod common;
-
-use common::parse_ok;
+use crate::common::parse_ok;
 use elara::status::ElaraStatus;
 use elara::types::{TypeError, check_module, resolve_module};
 
@@ -16,8 +14,7 @@ fn assert_mismatch(source: &str, message: &str) {
     assert_eq!(error.message, message, "source={source}");
 }
 
-#[test]
-fn static_checker_reports_type_mismatch_with_exact_message() {
+pub fn static_checker_reports_type_mismatch_with_exact_message() {
     assert_mismatch(
         "let x: int = 1.0\n",
         "Type mismatch: expected int, got float",
@@ -94,8 +91,7 @@ fn static_checker_reports_type_mismatch_with_exact_message() {
     );
 }
 
-#[test]
-fn untyped_code_is_never_checked_and_any_is_compatible_everywhere() {
+pub fn untyped_code_is_never_checked_and_any_is_compatible_everywhere() {
     let source = "\
 fn add(a, b) {\n\
     return a + b\n\

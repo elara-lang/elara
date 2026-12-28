@@ -1,13 +1,11 @@
-mod common;
+use crate::common::*;
 
-use common::parse_ok;
 use elara::compiler::{
     CompiledBlockValue, CompiledElseBranch, CompiledExprKind, ConstValue, Truthiness,
     compile_module,
 };
 
-#[test]
-fn if_expressions_lower_truthiness_branch_values_else_if_chains_and_nil() {
+pub fn if_expressions_lower_truthiness_branch_values_else_if_chains_and_nil() {
     let source = "\
 let a = if nil { 1 } else if false { 2 } else { 3 }\n\
 let b = if 0 { \"yes\" }\n\

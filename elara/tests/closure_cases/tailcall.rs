@@ -1,19 +1,10 @@
-mod common;
+use crate::common::*;
 
-use common::parse_ok;
-use elara::compiler::{TailCallRuntime, TraceEntry, compile_module};
+use elara::compiler::{TailCallRuntime, TraceEntry};
 use elara::status::ElaraStatus;
 use elara::value::Value;
 
-fn compile_source(
-    source: &str,
-) -> Result<elara::compiler::CompiledModule, elara::compiler::CompileError> {
-    let module = parse_ok(source);
-    compile_module(&module)
-}
-
-#[test]
-fn tail_calls_reuse_frames_and_are_disabled_when_a_defer_exists_in_the_function() {
+pub fn tail_calls_reuse_frames_and_are_disabled_when_a_defer_exists_in_the_function() {
     let compiled = compile_source(
         "fn target(x: int) -> int { return x }\n\
 fn tail(x: int) -> int { return target(x) }\n\

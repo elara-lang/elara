@@ -1,23 +1,9 @@
-mod common;
+use crate::common::*;
 
-use common::parse_ok;
 use elara::ast::BindingKind;
-use elara::compiler::{CompileError, ConstValue, compile_module};
-use elara::status::ElaraStatus;
+use elara::compiler::ConstValue;
 
-fn compile_source(source: &str) -> Result<elara::compiler::CompiledModule, CompileError> {
-    let module = parse_ok(source);
-    compile_module(&module)
-}
-
-fn assert_compile_error(source: &str, message: &str) {
-    let error = compile_source(source).expect_err("expected compile error");
-    assert_eq!(error.status, ElaraStatus::ErrSyntax, "source={source}");
-    assert_eq!(error.message, message, "source={source}");
-}
-
-#[test]
-fn let_is_immutable_var_is_mutable_and_const_is_inlined_without_a_register() {
+pub fn let_is_immutable_var_is_mutable_and_const_is_inlined_without_a_register() {
     let source = "\
 let a = 1\n\
 let b\n\
@@ -95,17 +81,16 @@ fn calc(n: int) -> int {\n\
     assert_eq!(calc.register_count, 2);
 }
 
-#[test]
-fn duplicate_bindings_self_init_undeclared_names_and_const_assignment_are_rejected() {
-    assert_compile_error(
+pub fn duplicate_bindings_self_init_undeclared_names_and_const_assignment_are_rejected() {
+    assert_syntax_error(
         "let x = 1\nlet x = 2\n",
         "Duplicate binding 'x' in this scope",
     );
-    assert_compile_error(
+    assert_syntax_error(
         "let (a, a) = (1, 2)\n",
         "Duplicate binding 'a' in this scope",
     );
-    assert_compile_error(
+    assert_syntax_error(
         "{\nlet x = 1\nlet x = 2\n}\n",
         "Duplicate binding 'x' in this scope",
     );
@@ -118,7 +103,7 @@ fn duplicate_bindings_self_init_undeclared_names_and_const_assignment_are_reject
         "let (a, b) = (b, 1)\n",
         "let (x, y) = x\n",
     ] {
-        assert_compile_error(source, "Cannot read local variable in its own initializer");
+        assert_syntax_error(source, "Cannot read local variable in its own initializer");
     }
 
     for (source, name) in [
@@ -127,13 +112,13 @@ fn duplicate_bindings_self_init_undeclared_names_and_const_assignment_are_reject
         ("missing = 1\n", "missing"),
         ("fn f() { return missing }\n", "missing"),
     ] {
-        assert_compile_error(source, &format!("Undeclared identifier '{name}'"));
+        assert_syntax_error(source, &format!("Undeclared identifier '{name}'"));
     }
 
-    assert_compile_error("const K = 1\nK = 2\n", "Cannot assign to const 'K'");
-    assert_compile_error("const K = 1\nK += 2\n", "Cannot assign to const 'K'");
-    assert_compile_error("let x = 1\nx = 2\n", "Cannot assign to let binding 'x'");
-    assert_compile_error("let x = 1\nx += 2\n", "Cannot assign to let binding 'x'");
+    assert_syntax_error("const K = 1\nK = 2\n", "Cannot assign to const 'K'");
+    assert_syntax_error("const K = 1\nK += 2\n", "Cannot assign to const 'K'");
+    assert_syntax_error("let x = 1\nx = 2\n", "Cannot assign to let binding 'x'");
+    assert_syntax_error("let x = 1\nx += 2\n", "Cannot assign to let binding 'x'");
     assert!(compile_source("var x = 1\nx = 2\nx += 3\n").is_ok());
     assert!(compile_source("print(1)\nlet print = 1\n").is_ok());
 
@@ -143,6 +128,6 @@ fn duplicate_bindings_self_init_undeclared_names_and_const_assignment_are_reject
         "const C = \"a{1}\"\n",
         "const C = print(1)\n",
     ] {
-        assert_compile_error(source, "const initializer must be a compile-time constant");
+        assert_syntax_error(source, "const initializer must be a compile-time constant");
     }
 }

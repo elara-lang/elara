@@ -1,70 +1,15 @@
+use crate::common::*;
+
 use core::ptr::{NonNull, null_mut};
 
-use crate::common::parse_ok;
-use elara::ast::{Module, Pattern, PatternKind, StmtKind, VarDecl};
-use elara::compiler::{bind_destructuring, compile_module};
+use elara::ast::{Module, PatternKind};
+use elara::compiler::bind_destructuring;
 use elara::gc::GcAllocator;
 use elara::status::ElaraStatus;
 use elara::value::{
     FieldDesc, GcHeader, InternPool, ObjEnum, ObjEnumType, ObjString, ObjStruct, ObjStructType,
     ObjType, Value, VariantDesc,
 };
-
-fn pattern_contains(pattern: &Pattern, name: &str) -> bool {
-    match &pattern.kind {
-        PatternKind::Ident { name: bound, .. } => bound == name,
-        PatternKind::Tuple(elements) | PatternKind::Or(elements) => elements
-            .iter()
-            .any(|element| pattern_contains(element, name)),
-        PatternKind::Array { elements, rest } => {
-            elements
-                .iter()
-                .any(|element| pattern_contains(element, name))
-                || matches!(rest, Some(Some(bound)) if bound == name)
-        }
-        PatternKind::Struct { fields, .. } => fields
-            .iter()
-            .any(|field| pattern_contains(&field.pattern, name)),
-        PatternKind::Enum { payload, .. } => match payload {
-            elara::ast::EnumPatternPayload::Unit => false,
-            elara::ast::EnumPatternPayload::Tuple(elements) => elements
-                .iter()
-                .any(|element| pattern_contains(element, name)),
-            elara::ast::EnumPatternPayload::Struct { fields, .. } => fields
-                .iter()
-                .any(|field| pattern_contains(&field.pattern, name)),
-        },
-        PatternKind::Wildcard | PatternKind::Literal(_) => false,
-    }
-}
-
-fn find_var<'a>(module: &'a Module, name: &str) -> &'a VarDecl {
-    for statement in &module.statements {
-        if let StmtKind::Var(var) = &statement.kind
-            && pattern_contains(&var.pattern, name)
-        {
-            return var;
-        }
-    }
-    panic!("missing binding {name}");
-}
-
-fn find_var_with_pattern(module: &Module, predicate: impl Fn(&Pattern) -> bool) -> &VarDecl {
-    for statement in &module.statements {
-        if let StmtKind::Var(var) = &statement.kind
-            && predicate(&var.pattern)
-        {
-            return var;
-        }
-    }
-    panic!("missing pattern binding");
-}
-
-fn assert_pattern_failure(result: Result<Vec<(String, Value)>, elara::compiler::PatternBindError>) {
-    let error = result.expect_err("expected pattern failure");
-    assert_eq!(error.status, ElaraStatus::ErrRuntime);
-    assert_eq!(error.message, "Pattern match failed");
-}
 
 pub fn check_struct_and_enum_patterns(
     module: &Module,
@@ -305,11 +250,4 @@ pub fn check_diagnostics() {
         ElaraStatus::ErrType,
         "Struct pattern must mention every field or use '..'",
     );
-}
-
-fn assert_compile_error(source: &str, status: ElaraStatus, message: &str) {
-    let module = parse_ok(source);
-    let error = compile_module(&module).expect_err("pattern must fail validation");
-    assert_eq!(error.status, status, "source={source}");
-    assert_eq!(error.message, message, "source={source}");
 }

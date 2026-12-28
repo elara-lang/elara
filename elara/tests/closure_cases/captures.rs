@@ -1,16 +1,8 @@
-mod common;
+use crate::common::*;
 
-use common::parse_ok;
-use elara::compiler::{CellStore, ClosureCapture, ClosureValue, CompiledFunction, compile_module};
+use elara::compiler::{CellStore, ClosureCapture, ClosureValue, CompiledFunction};
 use elara::status::ElaraStatus;
 use elara::value::Value;
-
-fn compile_source(
-    source: &str,
-) -> Result<elara::compiler::CompiledModule, elara::compiler::CompileError> {
-    let module = parse_ok(source);
-    compile_module(&module)
-}
 
 fn anonymous_capturing<'a>(
     compiled: &'a elara::compiler::CompiledModule,
@@ -26,8 +18,7 @@ fn anonymous_capturing<'a>(
         .collect()
 }
 
-#[test]
-fn closures_share_mutable_captures_before_and_after_block_exit() {
+pub fn closures_share_mutable_captures_before_and_after_block_exit() {
     let compiled = compile_source(
         "fn outer() -> any {\n\
     var x = 1\n\
@@ -100,8 +91,7 @@ fn closures_share_mutable_captures_before_and_after_block_exit() {
     assert_eq!(error.message, "Cannot assign to immutable binding");
 }
 
-#[test]
-fn for_loop_and_block_lets_capture_distinct_cells_per_iteration() {
+pub fn for_loop_and_block_lets_capture_distinct_cells_per_iteration() {
     let compiled = compile_source(
         "fn loop_closures() {\n\
     for i in 0..3 {\n\

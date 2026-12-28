@@ -1,64 +1,16 @@
-mod common;
+use crate::common::*;
 
 use core::ptr::{NonNull, null_mut};
 
-use common::parse_ok;
-use elara::ast::{BindingKind, Module, Pattern, PatternKind, StmtKind, VarDecl};
+use elara::ast::BindingKind;
 use elara::compiler::{bind_destructuring, compile_module};
 use elara::gc::GcAllocator;
-use elara::status::ElaraStatus;
 use elara::value::{
     FieldDesc, GcHeader, InternPool, ObjArray, ObjString, ObjStruct, ObjStructType, ObjTuple,
     ObjType, Value,
 };
 
-fn pattern_contains(pattern: &Pattern, name: &str) -> bool {
-    match &pattern.kind {
-        PatternKind::Ident { name: bound, .. } => bound == name,
-        PatternKind::Tuple(elements) | PatternKind::Or(elements) => elements
-            .iter()
-            .any(|element| pattern_contains(element, name)),
-        PatternKind::Array { elements, rest } => {
-            elements
-                .iter()
-                .any(|element| pattern_contains(element, name))
-                || matches!(rest, Some(Some(bound)) if bound == name)
-        }
-        PatternKind::Struct { fields, .. } => fields
-            .iter()
-            .any(|field| pattern_contains(&field.pattern, name)),
-        PatternKind::Enum { payload, .. } => match payload {
-            elara::ast::EnumPatternPayload::Unit => false,
-            elara::ast::EnumPatternPayload::Tuple(elements) => elements
-                .iter()
-                .any(|element| pattern_contains(element, name)),
-            elara::ast::EnumPatternPayload::Struct { fields, .. } => fields
-                .iter()
-                .any(|field| pattern_contains(&field.pattern, name)),
-        },
-        PatternKind::Wildcard | PatternKind::Literal(_) => false,
-    }
-}
-
-fn find_var<'a>(module: &'a Module, name: &str) -> &'a VarDecl {
-    for statement in &module.statements {
-        if let StmtKind::Var(var) = &statement.kind
-            && pattern_contains(&var.pattern, name)
-        {
-            return var;
-        }
-    }
-    panic!("missing binding {name}");
-}
-
-fn assert_pattern_failure(result: Result<Vec<(String, Value)>, elara::compiler::PatternBindError>) {
-    let error = result.expect_err("expected pattern failure");
-    assert_eq!(error.status, ElaraStatus::ErrRuntime);
-    assert_eq!(error.message, "Pattern match failed");
-}
-
-#[test]
-fn destructuring_binds_tuples_arrays_and_structs_and_reports_pattern_failures() {
+pub fn destructuring_binds_tuples_arrays_and_structs_and_reports_pattern_failures() {
     let module = parse_ok(
         "type Point = struct { x: int, y: int }\n\
 var pair = (1, 2)\n\

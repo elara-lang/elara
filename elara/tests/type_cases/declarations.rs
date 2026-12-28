@@ -1,13 +1,10 @@
-mod common;
-
-use common::parse_ok;
+use crate::common::parse_ok;
 use elara::ast::TypeExprKind;
 use elara::parser::parse_module;
 use elara::status::ElaraStatus;
 use elara::types::{BUILTIN_TYPE_NAMES, TypeDeclKind, resolve_module};
 
-#[test]
-fn type_declarations_resolve_hoisted_aliases_and_reject_duplicates_and_by_value_cycles() {
+pub fn type_declarations_resolve_hoisted_aliases_and_reject_duplicates_and_by_value_cycles() {
     let module = parse_ok(
         "type UserId = Id\ntype Id = int\ntype Point = struct { id: UserId, next: Node }\ntype Node = struct { value: int, children: array }\ntype Shape = enum { Circle(radius: float), Empty }\ntype EmptyStruct = struct {}\ntype Box = struct { maybe: int?, pair: (int, string)? }\n",
     );

@@ -1,19 +1,11 @@
-mod common;
+use crate::common::*;
 
-use common::parse_ok;
 use elara::compiler::{
     CompiledExprKind, CompiledLoopKind, ConstValue, LoopControlKind, RangeError, RangeIterator,
-    RangeNumber, compile_module,
+    RangeNumber,
 };
 use elara::status::ElaraStatus;
 use elara::value::Value;
-
-fn compile_source(
-    source: &str,
-) -> Result<elara::compiler::CompiledModule, elara::compiler::CompileError> {
-    let module = parse_ok(source);
-    compile_module(&module)
-}
 
 fn collect_range(iterator: RangeIterator) -> Vec<RangeNumber> {
     iterator.collect()
@@ -25,8 +17,7 @@ fn assert_range_error(result: Result<RangeIterator, RangeError>, message: &str) 
     assert_eq!(error.message, message);
 }
 
-#[test]
-fn for_ranges_handle_positive_negative_float_steps_and_per_iteration_closure_capture() {
+pub fn for_ranges_handle_positive_negative_float_steps_and_per_iteration_closure_capture() {
     let source = "\
 var sink = 0\n\
 const STEP = 2\n\
