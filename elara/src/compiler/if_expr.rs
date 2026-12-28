@@ -38,7 +38,7 @@ impl Compiler {
     }
 }
 
-fn truthiness_of(kind: &CompiledExprKind) -> Truthiness {
+pub(super) fn truthiness_of(kind: &CompiledExprKind) -> Truthiness {
     match kind {
         CompiledExprKind::Literal(value) | CompiledExprKind::Const(value) => {
             if value.is_truthy() {
