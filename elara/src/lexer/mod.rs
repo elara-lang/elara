@@ -2,9 +2,11 @@ mod cursor;
 mod keyword;
 mod number;
 mod operators;
+mod string;
 pub mod token;
 
 use cursor::Cursor;
+pub use string::unescape_string;
 pub use token::{Token, TokenKind};
 
 pub const ELARA_MAX_IDENT_LEN: usize = 255;
@@ -83,6 +85,23 @@ impl<'a> Lexer<'a> {
 
         if byte.is_ascii_digit() {
             return match number::scan_number(&mut self.cursor) {
+                Ok(kind) => Token {
+                    kind,
+                    lexeme: self.cursor.slice_from_start(),
+                    line,
+                    column,
+                },
+                Err(message) => Token {
+                    kind: TokenKind::Error,
+                    lexeme: message,
+                    line,
+                    column,
+                },
+            };
+        }
+
+        if byte == b'"' || byte == b'\'' {
+            return match string::scan_string(&mut self.cursor) {
                 Ok(kind) => Token {
                     kind,
                     lexeme: self.cursor.slice_from_start(),
