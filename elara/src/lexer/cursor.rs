@@ -1,3 +1,4 @@
+#[derive(Clone)]
 pub(crate) struct Cursor<'a> {
     pub(crate) source: &'a str,
     pub(crate) bytes: &'a [u8],

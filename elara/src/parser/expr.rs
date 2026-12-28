@@ -1,4 +1,7 @@
-use crate::ast::{Arg, AssignOp, BinaryOp, Expr, ExprKind, FnLiteral, Literal, UnaryOp};
+use crate::ast::{
+    Arg, AssignOp, BinaryOp, Expr, ExprKind, FnLiteral, Literal, MapEntry, MapKey, StructFieldInit,
+    UnaryOp,
+};
 use crate::lexer::{Token, TokenKind, unescape_string};
 
 use super::{ParseError, Parser};
@@ -180,10 +183,15 @@ impl<'a> Parser<'a> {
                 Ok(self.literal_expr(Literal::String(value), &start))
             }
             TokenKind::Ident => {
+                let name = start.lexeme.to_string();
+                if self.is_struct_type(&name) && self.peek_next_kind() == Some(TokenKind::LBrace) {
+                    self.advance();
+                    return self.parse_struct_literal_body(&start, name);
+                }
                 self.advance();
                 let span = self.span_of(&start);
                 Ok(Expr {
-                    kind: ExprKind::Ident(start.lexeme.to_string()),
+                    kind: ExprKind::Ident(name),
                     span,
                 })
             }
@@ -197,6 +205,7 @@ impl<'a> Parser<'a> {
             }
             TokenKind::LParen => self.parse_paren_expr(),
             TokenKind::LBracket => self.parse_array_literal(),
+            TokenKind::LBrace => self.parse_map_literal(),
             TokenKind::KwIf => {
                 let if_expr = self.parse_if_expr()?;
                 let span = if_expr.span;
@@ -335,6 +344,104 @@ impl<'a> Parser<'a> {
         let end = self.expect(TokenKind::RBracket, "']'")?;
         Ok(Expr {
             kind: ExprKind::Array(args),
+            span: self.span_from_tokens(&start, &end),
+        })
+    }
+
+    fn parse_struct_literal_body(
+        &mut self,
+        start: &Token<'a>,
+        type_name: String,
+    ) -> Result<Expr, ParseError> {
+        self.expect(TokenKind::LBrace, "'{'")?;
+        self.skip_newlines();
+        let mut fields = Vec::new();
+
+        while !self.check(TokenKind::RBrace) {
+            if self.check(TokenKind::Eof) {
+                return Err(self.syntax_error("'}'"));
+            }
+            let field = self.expect_ident("field name")?;
+            let value = if self.eat(TokenKind::Colon) {
+                self.skip_newlines();
+                self.parse_expression()?
+            } else {
+                Expr {
+                    kind: ExprKind::Ident(field.lexeme.to_string()),
+                    span: self.span_of(&field),
+                }
+            };
+            let end = self.previous;
+            fields.push(StructFieldInit {
+                name: field.lexeme.to_string(),
+                value,
+                span: self.span_from_tokens(&field, &end),
+            });
+            self.skip_newlines();
+            if self.eat(TokenKind::Comma) {
+                self.skip_newlines();
+            } else {
+                break;
+            }
+        }
+
+        let end = self.expect(TokenKind::RBrace, "'}'")?;
+        Ok(Expr {
+            kind: ExprKind::StructLiteral { type_name, fields },
+            span: self.span_from_tokens(start, &end),
+        })
+    }
+
+    fn parse_map_literal(&mut self) -> Result<Expr, ParseError> {
+        let start = self.expect(TokenKind::LBrace, "'{'")?;
+        let mut entries = Vec::new();
+        self.skip_newlines();
+
+        while !self.check(TokenKind::RBrace) {
+            if self.check(TokenKind::Eof) {
+                return Err(self.syntax_error("'}'"));
+            }
+            let entry_start = self.current;
+            let (key, shorthand) = if self.eat(TokenKind::LBracket) {
+                self.skip_newlines();
+                let key = self.parse_expression()?;
+                self.skip_newlines();
+                self.expect(TokenKind::RBracket, "']'")?;
+                (MapKey::Computed(key), None)
+            } else {
+                let name = self.expect_ident("map key")?;
+                (MapKey::Ident(name.lexeme.to_string()), Some(name))
+            };
+
+            let value = if self.eat(TokenKind::Colon) {
+                self.skip_newlines();
+                self.parse_expression()?
+            } else if let Some(name) = shorthand {
+                Expr {
+                    kind: ExprKind::Ident(name.lexeme.to_string()),
+                    span: self.span_of(&name),
+                }
+            } else {
+                return Err(self.syntax_error("':' after computed map key"));
+            };
+
+            let end = self.previous;
+            entries.push(MapEntry {
+                key,
+                value,
+                span: self.span_from_tokens(&entry_start, &end),
+            });
+            self.skip_newlines();
+            if self.eat(TokenKind::Comma) {
+                self.skip_newlines();
+            } else {
+                break;
+            }
+        }
+
+        let end = self.expect(TokenKind::RBrace, "'}'")?;
+        Ok(Expr {
+            kind: ExprKind::Map(entries),
             span: self.span_from_tokens(&start, &end),
         })
     }

@@ -12,6 +12,7 @@ pub use token::{Token, TokenKind};
 pub const ELARA_MAX_IDENT_LEN: usize = 255;
 pub const ELARA_MAX_INTERP_DEPTH: usize = 16;
 
+#[derive(Clone)]
 pub struct Lexer<'a> {
     pub(super) cursor: Cursor<'a>,
     skip_newlines: bool,

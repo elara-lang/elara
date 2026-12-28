@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use crate::ast::{Block, ExprStmt, Module, Span, Stmt, StmtKind};
 use crate::lexer::{Lexer, Token, TokenKind};
 use crate::status::ElaraStatus;
@@ -21,6 +23,7 @@ pub struct Parser<'a> {
     pub(super) lexer: Lexer<'a>,
     pub(super) current: Token<'a>,
     pub(super) previous: Token<'a>,
+    pub(super) struct_types: HashSet<String>,
 }
 
 impl<'a> Parser<'a> {
@@ -37,6 +40,7 @@ impl<'a> Parser<'a> {
                 line: 1,
                 column: 1,
             },
+            struct_types: collect_struct_types(source),
         }
     }
 
@@ -219,6 +223,15 @@ impl<'a> Parser<'a> {
         self.current.kind == kind
     }
 
+    pub(super) fn is_struct_type(&self, name: &str) -> bool {
+        self.struct_types.contains(name)
+    }
+
+    pub(super) fn peek_next_kind(&self) -> Option<TokenKind> {
+        let mut lexer = self.lexer.clone();
+        Some(lexer.next_token().kind)
+    }
+
     pub(super) fn eat(&mut self, kind: TokenKind) -> bool {
         if self.check(kind) {
             self.advance();
@@ -329,4 +342,35 @@ impl<'a> Parser<'a> {
 pub fn parse_module(source: &str) -> Result<Module, ParseError> {
     let mut parser = Parser::new(source);
     parser.parse_module()
+}
+
+fn collect_struct_types(source: &str) -> HashSet<String> {
+    let mut struct_types = HashSet::new();
+    let mut lexer = Lexer::new(source);
+    let mut recent: Vec<Token<'_>> = Vec::new();
+
+    loop {
+        let token = lexer.next_token();
+        match token.kind {
+            TokenKind::Newline => continue,
+            TokenKind::Eof | TokenKind::Error => break,
+            _ => {}
+        }
+
+        if token.kind == TokenKind::KwStruct
+            && recent.len() == 3
+            && recent[0].kind == TokenKind::KwType
+            && recent[1].kind == TokenKind::Ident
+            && recent[2].kind == TokenKind::Assign
+        {
+            struct_types.insert(recent[1].lexeme.to_string());
+        }
+
+        recent.push(token);
+        if recent.len() > 3 {
+            recent.remove(0);
+        }
+    }
+
+    struct_types
 }
