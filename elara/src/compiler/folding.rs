@@ -46,7 +46,7 @@ impl Compiler {
     }
 }
 
-fn literal_value(literal: &Literal) -> ConstValue {
+pub(super) fn literal_value(literal: &Literal) -> ConstValue {
     match literal {
         Literal::Nil => ConstValue::Nil,
         Literal::Bool(value) => ConstValue::Bool(*value),

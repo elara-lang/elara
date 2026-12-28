@@ -5,14 +5,16 @@ use crate::ast::{ExportItem, FnBody, FnParams, Module, Span, StmtKind};
 mod error;
 mod expr;
 mod folding;
+mod if_expr;
 mod ir;
 mod place;
 mod stmt;
 
 pub use error::CompileError;
 pub use ir::{
-    AssignmentStep, CompiledAssignment, CompiledBinding, CompiledExpr, CompiledExprKind,
-    CompiledFunction, CompiledModule, CompiledPlace, CompiledPlaceKind, ConstValue,
+    AssignmentStep, CompiledAssignment, CompiledBinding, CompiledBlockValue, CompiledBranch,
+    CompiledElseBranch, CompiledExpr, CompiledExprKind, CompiledFunction, CompiledIf,
+    CompiledModule, CompiledPlace, CompiledPlaceKind, ConstValue, Truthiness,
 };
 pub use place::{PlaceError, check_array_write_index, check_table_write_target};
 
@@ -48,6 +50,7 @@ pub(super) struct Compiler {
     pub(super) pending: Vec<Vec<String>>,
     pub(super) module_bindings: Vec<CompiledBinding>,
     pub(super) module_assignments: Vec<CompiledAssignment>,
+    pub(super) module_ifs: Vec<CompiledIf>,
     pub(super) functions: Vec<CompiledFunction>,
     pub(super) current_function: Option<usize>,
     pub(super) next_register: u8,
@@ -68,6 +71,7 @@ pub fn compile_module(module: &Module) -> Result<CompiledModule, CompileError> {
         bindings: compiler.module_bindings,
         functions: compiler.functions,
         assignments: compiler.module_assignments,
+        ifs: compiler.module_ifs,
         register_count: compiler.register_high_water,
     })
 }
@@ -79,6 +83,7 @@ impl Compiler {
             pending: Vec::new(),
             module_bindings: Vec::new(),
             module_assignments: Vec::new(),
+            module_ifs: Vec::new(),
             functions: Vec::new(),
             current_function: None,
             next_register: 1,
@@ -209,6 +214,14 @@ impl Compiler {
         }
     }
 
+    pub(super) fn record_if(&mut self, compiled: CompiledIf) {
+        if let Some(index) = self.current_function {
+            self.functions[index].ifs.push(compiled);
+        } else {
+            self.module_ifs.push(compiled);
+        }
+    }
+
     pub(super) fn compile_function(
         &mut self,
         name: &str,
@@ -221,6 +234,7 @@ impl Compiler {
             name: name.to_string(),
             bindings: Vec::new(),
             assignments: Vec::new(),
+            ifs: Vec::new(),
             register_count: 0,
         });
         let saved_next = self.next_register;

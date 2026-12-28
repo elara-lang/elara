@@ -1,24 +1,35 @@
 use std::collections::BTreeSet;
 
 use crate::ast::{
-    AssignOp, BindingKind, Block, DeferBody, ElseBranch, EnumPatternPayload, ExportItem, Expr,
-    ExprKind, FnDecl, IfExpr, ImportKind, ImportStmt, MatchArmBody, MatchExpr, Pattern,
-    PatternKind, Span, Stmt, StmtKind, VarDecl,
+    AssignOp, BindingKind, Block, DeferBody, EnumPatternPayload, ExportItem, Expr, ExprKind,
+    FnDecl, ImportKind, ImportStmt, MatchArmBody, MatchExpr, Pattern, PatternKind, Span, Stmt,
+    StmtKind, VarDecl,
 };
 
 use super::{
-    AssignmentStep, CompileError, CompiledAssignment, CompiledBinding, CompiledPlace,
-    CompiledPlaceKind, Compiler, Symbol, SymbolKind,
+    AssignmentStep, CompileError, CompiledAssignment, CompiledBinding, CompiledBlockValue,
+    CompiledPlace, CompiledPlaceKind, Compiler, Symbol, SymbolKind,
 };
 
 impl Compiler {
     pub(super) fn analyze_block(&mut self, block: &Block) -> Result<(), CompileError> {
+        let _ = self.analyze_block_value(block)?;
+        Ok(())
+    }
+
+    pub(super) fn analyze_block_value(
+        &mut self,
+        block: &Block,
+    ) -> Result<CompiledBlockValue, CompileError> {
         self.push_scope();
-        let result: Result<(), CompileError> = (|| {
+        let result: Result<CompiledBlockValue, CompileError> = (|| {
             for statement in &block.statements {
                 self.analyze_statement(statement)?;
             }
-            Ok(())
+            match block.value_expression() {
+                Some(expr) => Ok(CompiledBlockValue::Expr(self.compile_expr_info(expr)?)),
+                None => Ok(CompiledBlockValue::Nil),
+            }
         })();
         self.pop_scope();
         result
@@ -347,18 +358,6 @@ impl Compiler {
             })();
             self.pop_scope();
             result?;
-        }
-        Ok(())
-    }
-
-    pub(super) fn analyze_if_expr(&mut self, if_expr: &IfExpr) -> Result<(), CompileError> {
-        self.analyze_expr(&if_expr.condition)?;
-        self.analyze_block(&if_expr.then_block)?;
-        if let Some(branch) = &if_expr.else_branch {
-            match branch.as_ref() {
-                ElseBranch::If(nested) => self.analyze_if_expr(nested)?,
-                ElseBranch::Block(block) => self.analyze_block(block)?,
-            }
         }
         Ok(())
     }
