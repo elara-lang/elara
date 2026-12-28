@@ -9,6 +9,7 @@ mod if_expr;
 mod ir;
 mod loops;
 mod place;
+mod range;
 mod stmt;
 
 pub use error::CompileError;
@@ -16,9 +17,10 @@ pub use ir::{
     AssignmentStep, CompiledAssignment, CompiledBinding, CompiledBlockValue, CompiledBranch,
     CompiledElseBranch, CompiledExpr, CompiledExprKind, CompiledFunction, CompiledIf, CompiledLoop,
     CompiledLoopControl, CompiledLoopKind, CompiledModule, CompiledPlace, CompiledPlaceKind,
-    ConstValue, LoopControlKind, Truthiness,
+    CompiledRangeBinding, ConstValue, LoopControlKind, Truthiness,
 };
 pub use place::{PlaceError, check_array_write_index, check_table_write_target};
+pub use range::{RangeError, RangeIterator, RangeNumber};
 
 const PRELUDE_NAMES: &[&str] = &[
     "print", "type", "tostring", "tonumber", "int", "float", "bool", "assert", "panic", "pcall",

@@ -109,12 +109,27 @@ impl CompiledIf {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct CompiledRangeBinding {
+    pub name: String,
+    pub register: Option<u8>,
+    pub mutable: bool,
+    pub fresh_per_iteration: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub enum CompiledLoopKind {
     While {
         condition: CompiledExpr,
         truthiness: Truthiness,
     },
     Loop,
+    Range {
+        start: CompiledExpr,
+        end: CompiledExpr,
+        step: Option<CompiledExpr>,
+        inclusive: bool,
+        binding: CompiledRangeBinding,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]

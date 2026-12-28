@@ -65,16 +65,20 @@ impl Compiler {
             StmtKind::While(while_stmt) => self.analyze_while(while_stmt),
             StmtKind::Loop(loop_stmt) => self.analyze_loop(loop_stmt),
             StmtKind::For(for_stmt) => {
-                self.analyze_expr(&for_stmt.iterable)?;
-                self.push_scope();
-                let result: Result<(), CompileError> = (|| {
-                    for pattern in &for_stmt.bindings.patterns {
-                        self.declare_pattern_symbols(pattern)?;
-                    }
-                    self.analyze_block(&for_stmt.body)
-                })();
-                self.pop_scope();
-                result
+                if matches!(&for_stmt.iterable.kind, ExprKind::Range { .. }) {
+                    self.analyze_range_for(for_stmt)
+                } else {
+                    self.analyze_expr(&for_stmt.iterable)?;
+                    self.push_scope();
+                    let result: Result<(), CompileError> = (|| {
+                        for pattern in &for_stmt.bindings.patterns {
+                            self.declare_pattern_symbols(pattern)?;
+                        }
+                        self.analyze_block(&for_stmt.body)
+                    })();
+                    self.pop_scope();
+                    result
+                }
             }
             StmtKind::Match(match_expr) => self.analyze_match_expr(match_expr),
             StmtKind::Block(block) => self.analyze_block(block),

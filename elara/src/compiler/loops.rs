@@ -1,8 +1,9 @@
-use crate::ast::{LoopStmt, Span, WhileStmt};
+use crate::ast::{ExprKind, ForStmt, LoopStmt, Pattern, PatternKind, Span, WhileStmt};
 
 use super::if_expr::truthiness_of;
 use super::{
-    CompileError, CompiledLoop, CompiledLoopControl, CompiledLoopKind, Compiler, LoopControlKind,
+    CompileError, CompiledLoop, CompiledLoopControl, CompiledLoopKind, CompiledRangeBinding,
+    Compiler, LoopControlKind, Symbol, SymbolKind,
 };
 
 impl Compiler {
@@ -26,6 +27,52 @@ impl Compiler {
         let _ = self.enter_loop(CompiledLoopKind::Loop, loop_stmt.span);
         let result = self.analyze_block(&loop_stmt.body);
         self.loop_stack.pop();
+        result
+    }
+
+    pub(super) fn analyze_range_for(&mut self, for_stmt: &ForStmt) -> Result<(), CompileError> {
+        let ExprKind::Range {
+            start,
+            end,
+            inclusive,
+            step,
+        } = &for_stmt.iterable.kind
+        else {
+            return Err(CompileError::syntax(
+                "Range loop requires a range iterator",
+                for_stmt.span,
+            ));
+        };
+        self.analyze_expr(start)?;
+        let start_info = self.compile_expr_info(start)?;
+        self.analyze_expr(end)?;
+        let end_info = self.compile_expr_info(end)?;
+        let step_info = match step {
+            Some(step) => {
+                self.analyze_expr(step)?;
+                Some(self.compile_expr_info(step)?)
+            }
+            None => None,
+        };
+        let inclusive = *inclusive;
+        self.push_scope();
+        let result: Result<(), CompileError> = (|| {
+            let binding = self.declare_range_binding(&for_stmt.bindings.patterns, for_stmt.span)?;
+            let _ = self.enter_loop(
+                CompiledLoopKind::Range {
+                    start: start_info,
+                    end: end_info,
+                    step: step_info,
+                    inclusive,
+                    binding,
+                },
+                for_stmt.span,
+            );
+            let body_result = self.analyze_block(&for_stmt.body);
+            self.loop_stack.pop();
+            body_result
+        })();
+        self.pop_scope();
         result
     }
 
@@ -66,5 +113,45 @@ impl Compiler {
             span,
         });
         Ok(())
+    }
+
+    fn declare_range_binding(
+        &mut self,
+        patterns: &[Pattern],
+        fallback_span: Span,
+    ) -> Result<CompiledRangeBinding, CompileError> {
+        let [pattern] = patterns else {
+            return Err(CompileError::syntax(
+                "Range loop variable must be an identifier",
+                fallback_span,
+            ));
+        };
+        let PatternKind::Ident { name, .. } = &pattern.kind else {
+            return Err(CompileError::syntax(
+                "Range loop variable must be an identifier",
+                pattern.span,
+            ));
+        };
+        if self.current_scope_contains(name) {
+            return Err(CompileError::syntax(
+                format!("Duplicate binding '{name}' in this scope"),
+                pattern.span,
+            ));
+        }
+        let register = self.allocate_register(pattern.span)?;
+        self.insert_symbol_current(
+            name.clone(),
+            Symbol {
+                kind: SymbolKind::Let,
+                register: Some(register),
+                const_value: None,
+            },
+        );
+        Ok(CompiledRangeBinding {
+            name: name.clone(),
+            register: Some(register),
+            mutable: false,
+            fresh_per_iteration: true,
+        })
     }
 }
