@@ -122,6 +122,69 @@ fn lexer_handles_nested_block_comments_and_rejects_tilde_eq_and_logical_symbols(
 }
 
 #[test]
+fn lexer_scans_all_29_keywords_and_rejects_overlong_identifiers() {
+    let source = "and as break const continue defer else enum export false fn for if import in let loop match nil not or return self struct true type var while yield";
+    let mut lexer = Lexer::new(source);
+    let expected = [
+        TokenKind::KwAnd,
+        TokenKind::KwAs,
+        TokenKind::KwBreak,
+        TokenKind::KwConst,
+        TokenKind::KwContinue,
+        TokenKind::KwDefer,
+        TokenKind::KwElse,
+        TokenKind::KwEnum,
+        TokenKind::KwExport,
+        TokenKind::KwFalse,
+        TokenKind::KwFn,
+        TokenKind::KwFor,
+        TokenKind::KwIf,
+        TokenKind::KwImport,
+        TokenKind::KwIn,
+        TokenKind::KwLet,
+        TokenKind::KwLoop,
+        TokenKind::KwMatch,
+        TokenKind::KwNil,
+        TokenKind::KwNot,
+        TokenKind::KwOr,
+        TokenKind::KwReturn,
+        TokenKind::KwSelf,
+        TokenKind::KwStruct,
+        TokenKind::KwTrue,
+        TokenKind::KwType,
+        TokenKind::KwVar,
+        TokenKind::KwWhile,
+        TokenKind::KwYield,
+    ];
+    for kind in expected {
+        assert_eq!(lexer.next_token().kind, kind);
+    }
+    assert_eq!(lexer.next_token().kind, TokenKind::Eof);
+
+    let mut identifiers = Lexer::new("int any Foo _x a1 andx if_");
+    for expected in ["int", "any", "Foo", "_x", "a1", "andx", "if_"] {
+        let token = identifiers.next_token();
+        assert_eq!(token.kind, TokenKind::Ident);
+        assert_eq!(token.lexeme, expected);
+    }
+
+    let max_ident = "a".repeat(255);
+    let mut accepted = Lexer::new(&max_ident);
+    let token = accepted.next_token();
+    assert_eq!(token.kind, TokenKind::Ident);
+    assert_eq!(token.lexeme, max_ident);
+
+    let too_long = "a".repeat(256);
+    let mut rejected = Lexer::new(&too_long);
+    let token = rejected.next_token();
+    assert_eq!(token.kind, TokenKind::Error);
+    assert_eq!(
+        token.lexeme,
+        "Identifier exceeds maximum length of 255 bytes"
+    );
+}
+
+#[test]
 fn lexer_emits_newline_tokens_and_next_significant_token_skips_them() {
     let mut lexer = Lexer::new(" \n\n\t\r\n");
 
