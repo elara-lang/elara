@@ -273,6 +273,7 @@ pub struct CompiledCapture {
 #[derive(Debug, Clone, PartialEq)]
 pub struct CompiledFunction {
     pub name: String,
+    pub method_type: Option<String>,
     pub fixed_params: u8,
     pub variadic: bool,
     pub captures: Vec<CompiledCapture>,
