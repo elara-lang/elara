@@ -5,7 +5,9 @@ use crate::status::ElaraStatus;
 use crate::types::decl::ModuleTypes;
 use crate::value::Value;
 
-use super::destructure::match_pattern_bindings;
+use super::destructure::{
+    MatchAllocator, match_pattern_bindings, match_pattern_bindings_with_allocator,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MatchRuntimeError {
@@ -53,8 +55,31 @@ pub fn evaluate_match<'a>(
     types: &ModuleTypes,
     arms: &mut [Box<dyn MatchArm + 'a>],
 ) -> Result<MatchSuccess, MatchRuntimeError> {
+    evaluate_match_inner(scrutinee, types, arms, None)
+}
+
+pub fn evaluate_match_with_allocator<'a>(
+    scrutinee: Value,
+    types: &ModuleTypes,
+    arms: &mut [Box<dyn MatchArm + 'a>],
+    allocator: &mut MatchAllocator<'_>,
+) -> Result<MatchSuccess, MatchRuntimeError> {
+    evaluate_match_inner(scrutinee, types, arms, Some(allocator))
+}
+
+fn evaluate_match_inner<'a>(
+    scrutinee: Value,
+    types: &ModuleTypes,
+    arms: &mut [Box<dyn MatchArm + 'a>],
+    mut allocator: Option<&mut MatchAllocator<'_>>,
+) -> Result<MatchSuccess, MatchRuntimeError> {
     for (arm_index, arm) in arms.iter_mut().enumerate() {
-        let Some(bindings) = match_pattern_bindings(arm.pattern(), scrutinee, types) else {
+        let bindings = if let Some(allocator) = allocator.as_deref_mut() {
+            match_pattern_bindings_with_allocator(arm.pattern(), scrutinee, types, allocator)
+        } else {
+            match_pattern_bindings(arm.pattern(), scrutinee, types)
+        };
+        let Some(bindings) = bindings else {
             continue;
         };
         if !arm.evaluate_guard(&bindings)? {

@@ -1,13 +1,20 @@
 use core::fmt;
 
 use crate::ast::{EnumPatternPayload, Literal, Pattern, PatternKind};
+use crate::gc::GcAllocator;
 use crate::status::ElaraStatus;
 use crate::types::decl::ModuleTypes;
 use crate::types::runtime::{matches_runtime_type, resolve_runtime_type};
 use crate::value::{
-    ObjArray, ObjEnum, ObjEnumType, ObjString, ObjStruct, ObjStructType, ObjTuple, ObjType, Value,
-    int_eq_float,
+    GcHeader, ObjArray, ObjEnum, ObjEnumType, ObjString, ObjStruct, ObjStructType, ObjTuple,
+    ObjType, Value, int_eq_float,
 };
+
+pub struct MatchAllocator<'a> {
+    pub alloc: &'a mut GcAllocator,
+    pub all_objects: &'a mut *mut GcHeader,
+    pub gc_color: u8,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PatternBindError {
@@ -45,7 +52,21 @@ pub fn bind_destructuring_with_types(
     types: Option<&ModuleTypes>,
 ) -> Result<Vec<(String, Value)>, PatternBindError> {
     let mut bindings = Vec::new();
-    if match_pattern(pattern, value, types, &mut bindings) {
+    if match_pattern(pattern, value, types, None, &mut bindings) {
+        Ok(bindings)
+    } else {
+        Err(PatternBindError::runtime("Pattern match failed"))
+    }
+}
+
+pub fn bind_destructuring_with_allocator(
+    pattern: &Pattern,
+    value: Value,
+    types: Option<&ModuleTypes>,
+    allocator: &mut MatchAllocator<'_>,
+) -> Result<Vec<(String, Value)>, PatternBindError> {
+    let mut bindings = Vec::new();
+    if match_pattern(pattern, value, types, Some(allocator), &mut bindings) {
         Ok(bindings)
     } else {
         Err(PatternBindError::runtime("Pattern match failed"))
@@ -59,7 +80,22 @@ pub fn match_pattern_bindings(
     types: &ModuleTypes,
 ) -> Option<Vec<(String, Value)>> {
     let mut bindings = Vec::new();
-    if match_pattern(pattern, value, Some(types), &mut bindings) {
+    if match_pattern(pattern, value, Some(types), None, &mut bindings) {
+        Some(bindings)
+    } else {
+        None
+    }
+}
+
+#[must_use]
+pub fn match_pattern_bindings_with_allocator(
+    pattern: &Pattern,
+    value: Value,
+    types: &ModuleTypes,
+    allocator: &mut MatchAllocator<'_>,
+) -> Option<Vec<(String, Value)>> {
+    let mut bindings = Vec::new();
+    if match_pattern(pattern, value, Some(types), Some(allocator), &mut bindings) {
         Some(bindings)
     } else {
         None
@@ -70,6 +106,7 @@ fn match_pattern(
     pattern: &Pattern,
     value: Value,
     types: Option<&ModuleTypes>,
+    mut allocator: Option<&mut MatchAllocator<'_>>,
     bindings: &mut Vec<(String, Value)>,
 ) -> bool {
     match &pattern.kind {
@@ -90,22 +127,48 @@ fn match_pattern(
             true
         }
         PatternKind::Literal(literal) => literal_matches(literal, value),
-        PatternKind::Tuple(elements) => match_tuple(elements, value, types, bindings),
-        PatternKind::Array { elements, rest } => {
-            match_array(elements, rest, value, types, bindings)
+        PatternKind::Tuple(elements) => {
+            match_tuple(elements, value, types, allocator.as_deref_mut(), bindings)
         }
-        PatternKind::Struct { name, fields, .. } => {
-            match_struct(name, fields, value, types, bindings)
-        }
+        PatternKind::Array { elements, rest } => match_array(
+            elements,
+            rest,
+            value,
+            types,
+            allocator.as_deref_mut(),
+            bindings,
+        ),
+        PatternKind::Struct { name, fields, .. } => match_struct(
+            name,
+            fields,
+            value,
+            types,
+            allocator.as_deref_mut(),
+            bindings,
+        ),
         PatternKind::Enum {
             type_name,
             variant,
             payload,
-        } => match_enum(type_name, variant, payload, value, types, bindings),
+        } => match_enum(
+            type_name,
+            variant,
+            payload,
+            value,
+            types,
+            allocator.as_deref_mut(),
+            bindings,
+        ),
         PatternKind::Or(alternatives) => {
             for alternative in alternatives {
                 let mut trial = Vec::new();
-                if match_pattern(alternative, value, types, &mut trial) {
+                if match_pattern(
+                    alternative,
+                    value,
+                    types,
+                    allocator.as_deref_mut(),
+                    &mut trial,
+                ) {
                     bindings.extend(trial);
                     return true;
                 }
@@ -155,6 +218,7 @@ fn match_tuple(
     elements: &[Pattern],
     value: Value,
     types: Option<&ModuleTypes>,
+    mut allocator: Option<&mut MatchAllocator<'_>>,
     bindings: &mut Vec<(String, Value)>,
 ) -> bool {
     if !value.is_obj_type(ObjType::Tuple) {
@@ -167,7 +231,13 @@ fn match_tuple(
         return false;
     }
     for (element, element_value) in elements.iter().zip(values) {
-        if !match_pattern(element, *element_value, types, bindings) {
+        if !match_pattern(
+            element,
+            *element_value,
+            types,
+            allocator.as_deref_mut(),
+            bindings,
+        ) {
             return false;
         }
     }
@@ -179,6 +249,7 @@ fn match_array(
     rest: &Option<Option<String>>,
     value: Value,
     types: Option<&ModuleTypes>,
+    mut allocator: Option<&mut MatchAllocator<'_>>,
     bindings: &mut Vec<(String, Value)>,
 ) -> bool {
     if !value.is_obj_type(ObjType::Array) {
@@ -193,27 +264,57 @@ fn match_array(
     if len < elements.len() || (rest.is_none() && len != elements.len()) {
         return false;
     }
-    if elements.is_empty() {
-        if let Some(Some(name)) = rest {
-            bindings.push((name.clone(), value));
-        }
-        return true;
-    }
-    if data.is_null() {
-        return false;
-    }
-    for (index, element) in elements.iter().enumerate() {
-        // SAFETY: `index < elements.len() <= len` and `data` owns at least
-        // `len` initialized Value slots.
-        let element_value = unsafe { *data.add(index) };
-        if !match_pattern(element, element_value, types, bindings) {
+    if !elements.is_empty() {
+        if data.is_null() {
             return false;
         }
+        for (index, element) in elements.iter().enumerate() {
+            // SAFETY: `index < elements.len() <= len` and `data` owns at least
+            // `len` initialized Value slots.
+            let element_value = unsafe { *data.add(index) };
+            if !match_pattern(
+                element,
+                element_value,
+                types,
+                allocator.as_deref_mut(),
+                bindings,
+            ) {
+                return false;
+            }
+        }
     }
-    if let Some(Some(name)) = rest {
-        bindings.push((name.clone(), value));
+    match rest {
+        None | Some(None) => true,
+        Some(Some(name)) => {
+            let Some(allocator) = allocator else {
+                return false;
+            };
+            let mut rest_values = Vec::with_capacity(len - elements.len());
+            for index in elements.len()..len {
+                let element_value = if data.is_null() {
+                    Value::NIL
+                } else {
+                    // SAFETY: `index < len` and `data` owns at least `len`
+                    // initialized Value slots.
+                    unsafe { *data.add(index) }
+                };
+                rest_values.push(element_value);
+            }
+            let Some(copy) = ObjArray::from_values(
+                allocator.alloc,
+                allocator.all_objects,
+                allocator.gc_color,
+                &rest_values,
+            ) else {
+                return false;
+            };
+            bindings.push((
+                name.clone(),
+                Value::from_obj(copy.cast::<GcHeader>(), ObjType::Array),
+            ));
+            true
+        }
     }
-    true
 }
 
 fn match_struct(
@@ -221,6 +322,7 @@ fn match_struct(
     fields: &[crate::ast::FieldPattern],
     value: Value,
     types: Option<&ModuleTypes>,
+    mut allocator: Option<&mut MatchAllocator<'_>>,
     bindings: &mut Vec<(String, Value)>,
 ) -> bool {
     if !value.is_obj_type(ObjType::Struct) {
@@ -245,7 +347,13 @@ fn match_struct(
         let Some(field_value) = values.get(index) else {
             return false;
         };
-        if !match_pattern(&field.pattern, *field_value, types, bindings) {
+        if !match_pattern(
+            &field.pattern,
+            *field_value,
+            types,
+            allocator.as_deref_mut(),
+            bindings,
+        ) {
             return false;
         }
     }
@@ -258,6 +366,7 @@ fn match_enum(
     payload: &EnumPatternPayload,
     value: Value,
     types: Option<&ModuleTypes>,
+    mut allocator: Option<&mut MatchAllocator<'_>>,
     bindings: &mut Vec<(String, Value)>,
 ) -> bool {
     if !value.is_obj_type(ObjType::Enum) {
@@ -288,7 +397,13 @@ fn match_enum(
                 return false;
             }
             for (element, field_value) in elements.iter().zip(payload_values) {
-                if !match_pattern(element, *field_value, types, bindings) {
+                if !match_pattern(
+                    element,
+                    *field_value,
+                    types,
+                    allocator.as_deref_mut(),
+                    bindings,
+                ) {
                     return false;
                 }
             }
@@ -302,7 +417,13 @@ fn match_enum(
                 let Some(field_value) = payload_values.get(index) else {
                     return false;
                 };
-                if !match_pattern(&field.pattern, *field_value, types, bindings) {
+                if !match_pattern(
+                    &field.pattern,
+                    *field_value,
+                    types,
+                    allocator.as_deref_mut(),
+                    bindings,
+                ) {
                     return false;
                 }
             }
