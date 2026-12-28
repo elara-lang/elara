@@ -1,4 +1,4 @@
-use crate::ast::BindingKind;
+use crate::ast::{AssignOp, BindingKind, Span};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ConstValue {
@@ -49,12 +49,74 @@ pub struct CompiledBinding {
     pub register: Option<u8>,
     pub const_value: Option<ConstValue>,
     pub initialized_to_nil: bool,
+    pub scope_depth: u32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CompiledExpr {
+    pub span: Span,
+    pub kind: CompiledExprKind,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum CompiledExprKind {
+    Literal,
+    Local { name: String, register: Option<u8> },
+    Const(ConstValue),
+    Call,
+    Field,
+    Index,
+    Other,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CompiledPlace {
+    pub kind: CompiledPlaceKind,
+    pub checks_frozen_table: bool,
+    pub checks_array_bounds: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum CompiledPlaceKind {
+    Binding {
+        name: String,
+        register: Option<u8>,
+    },
+    Index {
+        object: CompiledExpr,
+        index: CompiledExpr,
+    },
+    Field {
+        object: CompiledExpr,
+        name: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum AssignmentStep {
+    EvaluateBase(CompiledExpr),
+    EvaluateIndex(CompiledExpr),
+    ReadPlace,
+    EvaluateValue(CompiledExpr),
+    ApplyCompound(AssignOp),
+    CheckFrozenTable,
+    CheckArrayBounds,
+    WritePlace,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CompiledAssignment {
+    pub op: AssignOp,
+    pub place: CompiledPlace,
+    pub value: CompiledExpr,
+    pub steps: Vec<AssignmentStep>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CompiledFunction {
     pub name: String,
     pub bindings: Vec<CompiledBinding>,
+    pub assignments: Vec<CompiledAssignment>,
     pub register_count: u8,
 }
 
@@ -69,6 +131,7 @@ impl CompiledFunction {
 pub struct CompiledModule {
     pub bindings: Vec<CompiledBinding>,
     pub functions: Vec<CompiledFunction>,
+    pub assignments: Vec<CompiledAssignment>,
     pub register_count: u8,
 }
 

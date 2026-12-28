@@ -1,6 +1,6 @@
 use crate::ast::{Expr, ExprKind, InterpPart, MapKey};
 
-use super::{CompileError, Compiler};
+use super::{CompileError, CompiledExpr, CompiledExprKind, Compiler, SymbolKind};
 
 impl Compiler {
     pub(super) fn analyze_expr(&mut self, expr: &Expr) -> Result<(), CompileError> {
@@ -15,7 +15,7 @@ impl Compiler {
                 self.analyze_expr(left)?;
                 self.analyze_expr(right)
             }
-            ExprKind::Assign { target, value, .. } => self.analyze_assignment(target, value),
+            ExprKind::Assign { op, target, value } => self.analyze_assignment(*op, target, value),
             ExprKind::Ternary {
                 condition,
                 then_expr,
@@ -108,5 +108,33 @@ impl Compiler {
                 Ok(())
             }
         }
+    }
+
+    pub(super) fn compile_expr_info(&self, expr: &Expr) -> Result<CompiledExpr, CompileError> {
+        let kind = match &expr.kind {
+            ExprKind::Literal(_) => CompiledExprKind::Literal,
+            ExprKind::Ident(name) => {
+                let symbol = self.resolve_identifier(name, expr.span)?;
+                match symbol.kind {
+                    SymbolKind::Const => match symbol.const_value {
+                        Some(value) => CompiledExprKind::Const(value),
+                        None => CompiledExprKind::Other,
+                    },
+                    SymbolKind::Let | SymbolKind::Var => CompiledExprKind::Local {
+                        name: name.clone(),
+                        register: symbol.register,
+                    },
+                    SymbolKind::Function | SymbolKind::Prelude => CompiledExprKind::Other,
+                }
+            }
+            ExprKind::Call { .. } => CompiledExprKind::Call,
+            ExprKind::Field { .. } => CompiledExprKind::Field,
+            ExprKind::Index { .. } => CompiledExprKind::Index,
+            _ => CompiledExprKind::Other,
+        };
+        Ok(CompiledExpr {
+            span: expr.span,
+            kind,
+        })
     }
 }

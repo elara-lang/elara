@@ -1,12 +1,15 @@
 use std::collections::BTreeSet;
 
 use crate::ast::{
-    BindingKind, Block, DeferBody, ElseBranch, EnumPatternPayload, ExportItem, FnDecl, IfExpr,
-    ImportKind, ImportStmt, MatchArmBody, MatchExpr, Pattern, PatternKind, Span, Stmt, StmtKind,
-    VarDecl,
+    AssignOp, BindingKind, Block, DeferBody, ElseBranch, EnumPatternPayload, ExportItem, Expr,
+    ExprKind, FnDecl, IfExpr, ImportKind, ImportStmt, MatchArmBody, MatchExpr, Pattern,
+    PatternKind, Span, Stmt, StmtKind, VarDecl,
 };
 
-use super::{CompileError, CompiledBinding, Compiler, Symbol, SymbolKind};
+use super::{
+    AssignmentStep, CompileError, CompiledAssignment, CompiledBinding, CompiledPlace,
+    CompiledPlaceKind, Compiler, Symbol, SymbolKind,
+};
 
 impl Compiler {
     pub(super) fn analyze_block(&mut self, block: &Block) -> Result<(), CompileError> {
@@ -66,7 +69,7 @@ impl Compiler {
             }
             StmtKind::Match(match_expr) => self.analyze_match_expr(match_expr),
             StmtKind::Block(block) => self.analyze_block(block),
-            StmtKind::Assign { target, value, .. } => self.analyze_assignment(target, value),
+            StmtKind::Assign { op, target, value } => self.analyze_assignment(*op, target, value),
             StmtKind::Expr(expr_stmt) => self.analyze_expr(&expr_stmt.expr),
         }
     }
@@ -101,6 +104,7 @@ impl Compiler {
                 name.to_string(),
                 Symbol {
                     kind: SymbolKind::Let,
+                    register: None,
                     const_value: None,
                 },
             );
@@ -138,6 +142,7 @@ impl Compiler {
         self.pending.pop();
         let const_value = eval_result?;
         let mutable = var.kind == BindingKind::Var;
+        let scope_depth = self.current_scope_depth();
         for (name, span) in names {
             let (register, value) = match var.kind {
                 BindingKind::Const => (None, const_value.clone()),
@@ -152,6 +157,7 @@ impl Compiler {
                 name.clone(),
                 Symbol {
                     kind: symbol_kind,
+                    register,
                     const_value: value.clone(),
                 },
             );
@@ -162,6 +168,7 @@ impl Compiler {
                 register,
                 const_value: value,
                 initialized_to_nil: var.kind != BindingKind::Const && var.init.is_none(),
+                scope_depth,
             });
         }
         Ok(())
@@ -169,11 +176,11 @@ impl Compiler {
 
     pub(super) fn analyze_assignment(
         &mut self,
-        target: &crate::ast::Expr,
-        value: &crate::ast::Expr,
+        op: AssignOp,
+        target: &Expr,
+        value: &Expr,
     ) -> Result<(), CompileError> {
-        use crate::ast::ExprKind;
-
+        let compound = op != AssignOp::Assign;
         match &target.kind {
             ExprKind::Ident(name) => {
                 let symbol = self.resolve_identifier(name, target.span)?;
@@ -192,16 +199,100 @@ impl Compiler {
                         ));
                     }
                 }
-                self.analyze_expr(value)
+                self.analyze_expr(value)?;
+                let value_info = self.compile_expr_info(value)?;
+                let place = CompiledPlace {
+                    kind: CompiledPlaceKind::Binding {
+                        name: name.clone(),
+                        register: symbol.register,
+                    },
+                    checks_frozen_table: false,
+                    checks_array_bounds: false,
+                };
+                let mut steps = Vec::new();
+                if compound {
+                    steps.push(AssignmentStep::ReadPlace);
+                }
+                steps.push(AssignmentStep::EvaluateValue(value_info.clone()));
+                if compound {
+                    steps.push(AssignmentStep::ApplyCompound(op));
+                }
+                steps.push(AssignmentStep::WritePlace);
+                self.record_assignment(CompiledAssignment {
+                    op,
+                    place,
+                    value: value_info,
+                    steps,
+                });
+                Ok(())
             }
             ExprKind::Index { object, index } => {
                 self.analyze_expr(object)?;
                 self.analyze_expr(index)?;
-                self.analyze_expr(value)
+                self.analyze_expr(value)?;
+                let object_info = self.compile_expr_info(object)?;
+                let index_info = self.compile_expr_info(index)?;
+                let value_info = self.compile_expr_info(value)?;
+                let place = CompiledPlace {
+                    kind: CompiledPlaceKind::Index {
+                        object: object_info.clone(),
+                        index: index_info.clone(),
+                    },
+                    checks_frozen_table: true,
+                    checks_array_bounds: true,
+                };
+                let mut steps = vec![
+                    AssignmentStep::EvaluateBase(object_info),
+                    AssignmentStep::EvaluateIndex(index_info),
+                ];
+                if compound {
+                    steps.push(AssignmentStep::ReadPlace);
+                }
+                steps.push(AssignmentStep::EvaluateValue(value_info.clone()));
+                if compound {
+                    steps.push(AssignmentStep::ApplyCompound(op));
+                }
+                steps.push(AssignmentStep::CheckFrozenTable);
+                steps.push(AssignmentStep::CheckArrayBounds);
+                steps.push(AssignmentStep::WritePlace);
+                self.record_assignment(CompiledAssignment {
+                    op,
+                    place,
+                    value: value_info,
+                    steps,
+                });
+                Ok(())
             }
-            ExprKind::Field { object, .. } => {
+            ExprKind::Field { object, name } => {
                 self.analyze_expr(object)?;
-                self.analyze_expr(value)
+                self.analyze_expr(value)?;
+                let object_info = self.compile_expr_info(object)?;
+                let value_info = self.compile_expr_info(value)?;
+                let place = CompiledPlace {
+                    kind: CompiledPlaceKind::Field {
+                        object: object_info.clone(),
+                        name: name.clone(),
+                    },
+                    checks_frozen_table: true,
+                    checks_array_bounds: false,
+                };
+                let mut steps = vec![AssignmentStep::EvaluateBase(object_info)];
+                if compound {
+                    steps.push(AssignmentStep::ReadPlace);
+                }
+                steps.push(AssignmentStep::EvaluateValue(value_info.clone()));
+                if compound {
+                    steps.push(AssignmentStep::ApplyCompound(op));
+                }
+                steps.push(AssignmentStep::CheckFrozenTable);
+                steps.push(AssignmentStep::WritePlace);
+                self.record_assignment(CompiledAssignment {
+                    op,
+                    place,
+                    value: value_info,
+                    steps,
+                });
+                Ok(())
             }
             _ => Err(CompileError::syntax(
                 "Invalid assignment target",
@@ -224,11 +315,12 @@ impl Compiler {
                     span,
                 ));
             }
-            self.allocate_register(span)?;
+            let register = self.allocate_register(span)?;
             self.insert_symbol_current(
                 name,
                 Symbol {
                     kind: SymbolKind::Let,
+                    register: Some(register),
                     const_value: None,
                 },
             );
