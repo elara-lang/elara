@@ -20,7 +20,10 @@ mod range;
 mod returns;
 mod stmt;
 
-pub use callable::{CallError, CallInvoker, dispatch_call, is_callable_value};
+pub use callable::{
+    CallError, CallInvoker, check_arity, check_call_arguments, check_parameters,
+    check_return_value, dispatch_call, is_callable_value,
+};
 pub use destructure::{
     MatchAllocator, PatternBindError, bind_declaration, bind_destructuring,
     bind_destructuring_with_allocator, bind_destructuring_with_types, bind_patterns,
@@ -333,8 +336,13 @@ impl Compiler {
         method_type: Option<&str>,
     ) -> Result<(), CompileError> {
         let function_index = self.functions.len();
+        let fixed_params = u8::try_from(params.params.len())
+            .map_err(|_| CompileError::syntax("Too many parameters", params.span))?;
+        let variadic = params.variadic.is_some();
         self.functions.push(CompiledFunction {
             name: name.to_string(),
+            fixed_params,
+            variadic,
             bindings: Vec::new(),
             assignments: Vec::new(),
             ifs: Vec::new(),

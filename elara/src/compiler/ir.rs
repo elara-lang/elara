@@ -265,6 +265,8 @@ pub struct CompiledCall {
 #[derive(Debug, Clone, PartialEq)]
 pub struct CompiledFunction {
     pub name: String,
+    pub fixed_params: u8,
+    pub variadic: bool,
     pub bindings: Vec<CompiledBinding>,
     pub assignments: Vec<CompiledAssignment>,
     pub ifs: Vec<CompiledIf>,
