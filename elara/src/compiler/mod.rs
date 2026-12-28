@@ -20,8 +20,9 @@ mod returns;
 mod stmt;
 
 pub use destructure::{
-    MatchAllocator, PatternBindError, bind_destructuring, bind_destructuring_with_allocator,
-    bind_destructuring_with_types, match_pattern_bindings, match_pattern_bindings_with_allocator,
+    MatchAllocator, PatternBindError, bind_declaration, bind_destructuring,
+    bind_destructuring_with_allocator, bind_destructuring_with_types, bind_patterns,
+    match_pattern_bindings, match_pattern_bindings_with_allocator,
 };
 pub use error::CompileError;
 pub use ir::{
