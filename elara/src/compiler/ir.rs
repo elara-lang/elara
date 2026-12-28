@@ -50,6 +50,7 @@ pub struct CompiledBinding {
     pub const_value: Option<ConstValue>,
     pub initialized_to_nil: bool,
     pub scope_depth: u32,
+    pub fresh_per_iteration: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -263,10 +264,18 @@ pub struct CompiledCall {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct CompiledCapture {
+    pub name: String,
+    pub register: Option<u8>,
+    pub mutable: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct CompiledFunction {
     pub name: String,
     pub fixed_params: u8,
     pub variadic: bool,
+    pub captures: Vec<CompiledCapture>,
     pub bindings: Vec<CompiledBinding>,
     pub assignments: Vec<CompiledAssignment>,
     pub ifs: Vec<CompiledIf>,

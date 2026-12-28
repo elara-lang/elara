@@ -11,6 +11,7 @@ impl Compiler {
             ExprKind::Literal(_) | ExprKind::SelfExpr => Ok(()),
             ExprKind::Ident(name) => {
                 let _ = self.resolve_identifier(name, expr.span)?;
+                self.record_capture(name);
                 Ok(())
             }
             ExprKind::Unary { expr: operand, .. } => self.analyze_expr(operand),
