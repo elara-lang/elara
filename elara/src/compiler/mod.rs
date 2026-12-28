@@ -3,7 +3,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::ast::{ExportItem, FnBody, FnParams, Module, Span, StmtKind};
 use crate::status::ElaraStatus;
 use crate::types::decl::{ModuleTypes, TypeDeclKind, is_builtin_type};
+use crate::types::info::TypeTag;
 use crate::types::resolve_module;
+use crate::types::static_type::{StaticType, resolve_annotation};
 
 mod callable;
 mod closure;
@@ -22,6 +24,7 @@ mod place;
 mod range;
 mod returns;
 mod stmt;
+mod variadics;
 
 pub use callable::{
     CallError, CallInvoker, check_arity, check_call_arguments, check_parameters,
@@ -50,6 +53,9 @@ pub use methods::{ARRAY_METHODS, MethodError, ResolvedMethod, resolve_method};
 pub use pattern_validate::validate_pattern;
 pub use place::{PlaceError, check_array_write_index, check_table_write_target};
 pub use range::{RangeError, RangeIterator, RangeNumber};
+pub use variadics::{
+    collect_variadic_rest, construct_array, construct_tuple, expand_spread_values,
+};
 
 const PRELUDE_NAMES: &[&str] = &[
     "print", "type", "tostring", "tonumber", "int", "float", "bool", "assert", "panic", "pcall",
@@ -499,6 +505,19 @@ impl Compiler {
                     format!("Duplicate parameter '{}'", variadic.name),
                     variadic.span,
                 ));
+            }
+            if let Some(annotation) = &variadic.ty {
+                let valid = matches!(
+                    resolve_annotation(annotation, &self.types),
+                    Ok(StaticType::Builtin(TypeTag::Array))
+                );
+                if !valid {
+                    return Err(CompileError::at(
+                        ElaraStatus::ErrType,
+                        "Variadic parameter must be annotated as array",
+                        variadic.span,
+                    ));
+                }
             }
             let register = self.allocate_register(variadic.span)?;
             self.insert_symbol_current(
