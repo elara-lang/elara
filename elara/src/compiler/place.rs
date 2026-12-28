@@ -1,8 +1,7 @@
 use core::fmt;
 
 use crate::status::ElaraStatus;
-use crate::types::value_type_name;
-use crate::value::{ObjArray, ObjTable, ObjType, TABLE_FLAG_FROZEN, Value};
+use crate::value::{ObjTable, ObjType, TABLE_FLAG_FROZEN, Value, array_write_index};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlaceError {
@@ -44,22 +43,10 @@ pub fn check_array_write_index(target: Value, index: Value) -> Result<Option<i64
     if !target.is_obj_type(ObjType::Array) {
         return Ok(None);
     }
-    if !index.is_int() {
-        return Err(PlaceError::runtime(format!(
-            "Array index must be an int, got {}",
-            value_type_name(index)
-        )));
-    }
-    let Some(index) = index.to_i64() else {
-        return Err(PlaceError::runtime("Array index must be an int, got int"));
-    };
-    // SAFETY: The value tag was verified as ObjType::Array, so it points to a
-    // live ObjArray with an initialized length.
-    let array = unsafe { &*target.as_obj().cast::<ObjArray>() };
-    let len = i64::from(array.len);
-    let normalized = if index < 0 { len + index } else { index };
-    if normalized < 0 || normalized > len {
-        return Err(PlaceError::runtime("Array index out of bounds"));
-    }
-    Ok(Some(normalized))
+    array_write_index(target, index)
+        .map(Some)
+        .map_err(|error| PlaceError {
+            status: error.status,
+            message: error.message,
+        })
 }
