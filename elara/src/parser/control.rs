@@ -75,7 +75,7 @@ impl<'a> Parser<'a> {
             span: self.span_from_tokens(&bindings_start, &bindings_end),
         };
         self.expect(TokenKind::KwIn, "'in'")?;
-        let iterable = Box::new(self.parse_expression()?);
+        let iterable = Box::new(self.parse_for_iterable()?);
         self.skip_newlines();
         let body = self.parse_block()?;
         let end = self.previous;

@@ -81,6 +81,9 @@ impl<'a> Parser<'a> {
             }
             TokenKind::LParen => self.parse_tuple_pattern(),
             TokenKind::LBracket => self.parse_array_pattern(),
+            TokenKind::Ellipsis => {
+                Err(self.exact_error(&token, "Spread is only valid in calls and array literals"))
+            }
             _ => Err(self.syntax_error("pattern")),
         }
     }

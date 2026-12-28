@@ -18,18 +18,21 @@ pub struct ParseError {
     pub column: u32,
 }
 
+#[derive(Clone)]
 pub struct Parser<'a> {
     pub(super) source: &'a str,
     pub(super) lexer: Lexer<'a>,
     pub(super) current: Token<'a>,
     pub(super) previous: Token<'a>,
     pub(super) struct_types: HashSet<String>,
+    pub(super) enum_types: HashSet<String>,
 }
 
 impl<'a> Parser<'a> {
     pub fn new(source: &'a str) -> Self {
         let mut lexer = Lexer::new(source);
         let current = lexer.next_token();
+        let (struct_types, enum_types) = collect_type_decls(source);
         Self {
             source,
             lexer,
@@ -40,7 +43,8 @@ impl<'a> Parser<'a> {
                 line: 1,
                 column: 1,
             },
-            struct_types: collect_struct_types(source),
+            struct_types,
+            enum_types,
         }
     }
 
@@ -227,9 +231,34 @@ impl<'a> Parser<'a> {
         self.struct_types.contains(name)
     }
 
+    pub(super) fn is_enum_type(&self, name: &str) -> bool {
+        self.enum_types.contains(name)
+    }
+
     pub(super) fn peek_next_kind(&self) -> Option<TokenKind> {
         let mut lexer = self.lexer.clone();
         Some(lexer.next_token().kind)
+    }
+
+    pub(super) fn is_method_call_start(&self) -> bool {
+        if !self.check(TokenKind::Colon) {
+            return false;
+        }
+        let mut lexer = self.lexer.clone();
+        let name = lexer.next_token();
+        if name.kind != TokenKind::Ident {
+            return false;
+        }
+        lexer.next_token().kind == TokenKind::LParen
+    }
+
+    pub(super) fn exact_error(&self, token: &Token<'_>, message: &str) -> ParseError {
+        ParseError {
+            status: ElaraStatus::ErrSyntax,
+            message: message.to_string(),
+            line: token.line,
+            column: token.column,
+        }
     }
 
     pub(super) fn eat(&mut self, kind: TokenKind) -> bool {
@@ -344,8 +373,9 @@ pub fn parse_module(source: &str) -> Result<Module, ParseError> {
     parser.parse_module()
 }
 
-fn collect_struct_types(source: &str) -> HashSet<String> {
+fn collect_type_decls(source: &str) -> (HashSet<String>, HashSet<String>) {
     let mut struct_types = HashSet::new();
+    let mut enum_types = HashSet::new();
     let mut lexer = Lexer::new(source);
     let mut recent: Vec<Token<'_>> = Vec::new();
 
@@ -357,13 +387,17 @@ fn collect_struct_types(source: &str) -> HashSet<String> {
             _ => {}
         }
 
-        if token.kind == TokenKind::KwStruct
+        if matches!(token.kind, TokenKind::KwStruct | TokenKind::KwEnum)
             && recent.len() == 3
             && recent[0].kind == TokenKind::KwType
             && recent[1].kind == TokenKind::Ident
             && recent[2].kind == TokenKind::Assign
         {
-            struct_types.insert(recent[1].lexeme.to_string());
+            if token.kind == TokenKind::KwStruct {
+                struct_types.insert(recent[1].lexeme.to_string());
+            } else {
+                enum_types.insert(recent[1].lexeme.to_string());
+            }
         }
 
         recent.push(token);
@@ -372,5 +406,5 @@ fn collect_struct_types(source: &str) -> HashSet<String> {
         }
     }
 
-    struct_types
+    (struct_types, enum_types)
 }
