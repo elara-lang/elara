@@ -44,6 +44,10 @@ impl<'a> Cursor<'a> {
         self.bytes.get(self.current + 1).copied()
     }
 
+    pub(crate) fn peek_at(&self, offset: usize) -> Option<u8> {
+        self.bytes.get(self.current + offset).copied()
+    }
+
     pub(crate) fn advance_byte(&mut self) {
         if let Some(&byte) = self.bytes.get(self.current) {
             self.current += 1;

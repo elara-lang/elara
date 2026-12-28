@@ -53,6 +53,72 @@ fn lexer_handles_nested_block_comments_and_rejects_tilde_eq_and_logical_symbols(
         assert_eq!(token.kind, TokenKind::Error);
         assert_eq!(token.lexeme, "Use 'and'/'or' instead of '&&'/'||'");
     }
+
+    let source = "( ) { } [ ] , . .. ..= ... : ; ? -> => = + - * / % ** += -= *= /= %= **= == != < <= > >= & | ^ ~ << >> &= |= ^= <<= >>= ?? #";
+    let mut operators = Lexer::new(source);
+    let expected = [
+        TokenKind::LParen,
+        TokenKind::RParen,
+        TokenKind::LBrace,
+        TokenKind::RBrace,
+        TokenKind::LBracket,
+        TokenKind::RBracket,
+        TokenKind::Comma,
+        TokenKind::Dot,
+        TokenKind::DotDot,
+        TokenKind::DotDotEq,
+        TokenKind::Ellipsis,
+        TokenKind::Colon,
+        TokenKind::Semicolon,
+        TokenKind::Question,
+        TokenKind::Arrow,
+        TokenKind::FatArrow,
+        TokenKind::Assign,
+        TokenKind::Plus,
+        TokenKind::Minus,
+        TokenKind::Star,
+        TokenKind::Slash,
+        TokenKind::Percent,
+        TokenKind::StarStar,
+        TokenKind::PlusAssign,
+        TokenKind::MinusAssign,
+        TokenKind::StarAssign,
+        TokenKind::SlashAssign,
+        TokenKind::PercentAssign,
+        TokenKind::StarStarAssign,
+        TokenKind::Eq,
+        TokenKind::Ne,
+        TokenKind::Lt,
+        TokenKind::Le,
+        TokenKind::Gt,
+        TokenKind::Ge,
+        TokenKind::Amp,
+        TokenKind::Pipe,
+        TokenKind::Caret,
+        TokenKind::Tilde,
+        TokenKind::Shl,
+        TokenKind::Shr,
+        TokenKind::AmpAssign,
+        TokenKind::PipeAssign,
+        TokenKind::CaretAssign,
+        TokenKind::ShlAssign,
+        TokenKind::ShrAssign,
+        TokenKind::QuestionQuestion,
+        TokenKind::Hash,
+    ];
+    for kind in expected {
+        let token = operators.next_token();
+        assert_eq!(token.kind, kind, "source={source}");
+    }
+    assert_eq!(operators.next_token().kind, TokenKind::Eof);
+
+    let mut invalid = Lexer::new("!@");
+    for _ in 0..2 {
+        let token = invalid.next_token();
+        assert_eq!(token.kind, TokenKind::Error);
+        assert_eq!(token.lexeme, "Unexpected character");
+    }
+    assert_eq!(invalid.next_token().kind, TokenKind::Eof);
 }
 
 #[test]
