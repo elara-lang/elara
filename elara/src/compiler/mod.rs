@@ -7,6 +7,7 @@ mod expr;
 mod folding;
 mod if_expr;
 mod ir;
+mod iterable;
 mod loops;
 mod place;
 mod range;
@@ -15,10 +16,12 @@ mod stmt;
 pub use error::CompileError;
 pub use ir::{
     AssignmentStep, CompiledAssignment, CompiledBinding, CompiledBlockValue, CompiledBranch,
-    CompiledElseBranch, CompiledExpr, CompiledExprKind, CompiledFunction, CompiledIf, CompiledLoop,
-    CompiledLoopControl, CompiledLoopKind, CompiledModule, CompiledPlace, CompiledPlaceKind,
-    CompiledRangeBinding, ConstValue, LoopControlKind, Truthiness,
+    CompiledElseBranch, CompiledExpr, CompiledExprKind, CompiledFunction, CompiledIf,
+    CompiledIterableBinding, CompiledIterableBindings, CompiledLoop, CompiledLoopControl,
+    CompiledLoopKind, CompiledModule, CompiledPlace, CompiledPlaceKind, CompiledRangeBinding,
+    ConstValue, LoopControlKind, Truthiness,
 };
+pub use iterable::{IterableError, IterableItem, IterableIterator, IterableValue};
 pub use place::{PlaceError, check_array_write_index, check_table_write_target};
 pub use range::{RangeError, RangeIterator, RangeNumber};
 

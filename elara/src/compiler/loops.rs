@@ -1,9 +1,11 @@
 use crate::ast::{ExprKind, ForStmt, LoopStmt, Pattern, PatternKind, Span, WhileStmt};
 
 use super::if_expr::truthiness_of;
+use super::stmt::collect_pattern_names;
 use super::{
-    CompileError, CompiledLoop, CompiledLoopControl, CompiledLoopKind, CompiledRangeBinding,
-    Compiler, LoopControlKind, Symbol, SymbolKind,
+    CompileError, CompiledIterableBinding, CompiledIterableBindings, CompiledLoop,
+    CompiledLoopControl, CompiledLoopKind, CompiledRangeBinding, Compiler, LoopControlKind, Symbol,
+    SymbolKind,
 };
 
 impl Compiler {
@@ -76,6 +78,41 @@ impl Compiler {
         result
     }
 
+    pub(super) fn analyze_iterable_for(&mut self, for_stmt: &ForStmt) -> Result<(), CompileError> {
+        self.analyze_expr(&for_stmt.iterable)?;
+        let iterable = self.compile_expr_info(&for_stmt.iterable)?;
+        self.push_scope();
+        let result: Result<(), CompileError> = (|| {
+            let bindings = match for_stmt.bindings.patterns.as_slice() {
+                [value] => CompiledIterableBindings::Single(self.declare_iterable_pattern(value)?),
+                [key, value] => CompiledIterableBindings::KeyValue {
+                    key: self.declare_iterable_pattern(key)?,
+                    value: self.declare_iterable_pattern(value)?,
+                },
+                _ => {
+                    return Err(CompileError::syntax(
+                        "for loop expects one or two bindings",
+                        for_stmt.bindings.span,
+                    ));
+                }
+            };
+            let _ = self.enter_loop(
+                CompiledLoopKind::Iterable {
+                    iterable,
+                    bindings,
+                    checks_array_mutation: true,
+                    checks_table_mutation: true,
+                },
+                for_stmt.span,
+            );
+            let body_result = self.analyze_block(&for_stmt.body);
+            self.loop_stack.pop();
+            body_result
+        })();
+        self.pop_scope();
+        result
+    }
+
     pub(super) fn analyze_break(&mut self, span: Span) -> Result<(), CompileError> {
         self.record_loop_transfer(LoopControlKind::Break, span, "break outside loop")
     }
@@ -113,6 +150,40 @@ impl Compiler {
             span,
         });
         Ok(())
+    }
+
+    fn declare_iterable_pattern(
+        &mut self,
+        pattern: &Pattern,
+    ) -> Result<Vec<CompiledIterableBinding>, CompileError> {
+        let mut names = Vec::new();
+        collect_pattern_names(pattern, &mut names);
+        let mut seen = std::collections::BTreeSet::new();
+        let mut bindings = Vec::with_capacity(names.len());
+        for (name, span) in names {
+            if !seen.insert(name.clone()) || self.current_scope_contains(&name) {
+                return Err(CompileError::syntax(
+                    format!("Duplicate binding '{name}' in this scope"),
+                    span,
+                ));
+            }
+            let register = self.allocate_register(span)?;
+            self.insert_symbol_current(
+                name.clone(),
+                Symbol {
+                    kind: SymbolKind::Let,
+                    register: Some(register),
+                    const_value: None,
+                },
+            );
+            bindings.push(CompiledIterableBinding {
+                name,
+                register: Some(register),
+                mutable: false,
+                fresh_per_iteration: true,
+            });
+        }
+        Ok(bindings)
     }
 
     fn declare_range_binding(

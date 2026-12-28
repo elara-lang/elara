@@ -66,6 +66,9 @@ pub enum CompiledExprKind {
     Call,
     Field,
     Index,
+    Array,
+    Map,
+    Tuple,
     Other,
 }
 
@@ -117,6 +120,23 @@ pub struct CompiledRangeBinding {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct CompiledIterableBinding {
+    pub name: String,
+    pub register: Option<u8>,
+    pub mutable: bool,
+    pub fresh_per_iteration: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum CompiledIterableBindings {
+    Single(Vec<CompiledIterableBinding>),
+    KeyValue {
+        key: Vec<CompiledIterableBinding>,
+        value: Vec<CompiledIterableBinding>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub enum CompiledLoopKind {
     While {
         condition: CompiledExpr,
@@ -129,6 +149,12 @@ pub enum CompiledLoopKind {
         step: Option<CompiledExpr>,
         inclusive: bool,
         binding: CompiledRangeBinding,
+    },
+    Iterable {
+        iterable: CompiledExpr,
+        bindings: CompiledIterableBindings,
+        checks_array_mutation: bool,
+        checks_table_mutation: bool,
     },
 }
 
