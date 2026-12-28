@@ -252,6 +252,10 @@ impl<'a> Parser<'a> {
                     return Err(self
                         .exact_error(&start, &format!("Type '{name}' cannot be used as a value")));
                 }
+                if self.is_alias_type(&name) {
+                    return Err(self
+                        .exact_error(&start, &format!("Type '{name}' cannot be used as a value")));
+                }
                 self.advance();
                 let span = self.span_of(&start);
                 Ok(Expr {
