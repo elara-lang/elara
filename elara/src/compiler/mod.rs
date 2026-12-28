@@ -4,6 +4,7 @@ use crate::ast::{ExportItem, FnBody, FnParams, Module, Span, StmtKind};
 use crate::types::decl::ModuleTypes;
 use crate::types::resolve_module;
 
+mod callable;
 mod destructure;
 mod error;
 mod expr;
@@ -19,6 +20,7 @@ mod range;
 mod returns;
 mod stmt;
 
+pub use callable::{CallError, CallInvoker, dispatch_call, is_callable_value};
 pub use destructure::{
     MatchAllocator, PatternBindError, bind_declaration, bind_destructuring,
     bind_destructuring_with_allocator, bind_destructuring_with_types, bind_patterns,
@@ -26,11 +28,12 @@ pub use destructure::{
 };
 pub use error::CompileError;
 pub use ir::{
-    AssignmentStep, CompiledAssignment, CompiledBinding, CompiledBlockValue, CompiledBranch,
-    CompiledDefer, CompiledDeferKind, CompiledElseBranch, CompiledExpr, CompiledExprKind,
-    CompiledFunction, CompiledIf, CompiledIterableBinding, CompiledIterableBindings, CompiledLoop,
-    CompiledLoopControl, CompiledLoopKind, CompiledModule, CompiledPlace, CompiledPlaceKind,
-    CompiledRangeBinding, CompiledReturn, ConstValue, LoopControlKind, Truthiness,
+    AssignmentStep, CallStep, CompiledArgument, CompiledAssignment, CompiledBinding,
+    CompiledBlockValue, CompiledBranch, CompiledCall, CompiledDefer, CompiledDeferKind,
+    CompiledElseBranch, CompiledExpr, CompiledExprKind, CompiledFunction, CompiledIf,
+    CompiledIterableBinding, CompiledIterableBindings, CompiledLoop, CompiledLoopControl,
+    CompiledLoopKind, CompiledModule, CompiledPlace, CompiledPlaceKind, CompiledRangeBinding,
+    CompiledReturn, ConstValue, LoopControlKind, Truthiness,
 };
 pub use iterable::{IterableError, IterableItem, IterableIterator, IterableValue};
 pub use matcher::{
@@ -79,6 +82,8 @@ pub(super) struct Compiler {
     pub(super) module_loop_controls: Vec<CompiledLoopControl>,
     pub(super) module_defers: Vec<CompiledDefer>,
     pub(super) module_returns: Vec<CompiledReturn>,
+    pub(super) module_calls: Vec<CompiledCall>,
+    pub(super) module_hoisted_functions: BTreeSet<String>,
     pub(super) functions: Vec<CompiledFunction>,
     pub(super) current_function: Option<usize>,
     pub(super) current_function_scope: Option<usize>,
@@ -115,6 +120,7 @@ pub fn compile_module(module: &Module) -> Result<CompiledModule, CompileError> {
         loop_controls: compiler.module_loop_controls,
         defers: compiler.module_defers,
         returns: compiler.module_returns,
+        calls: compiler.module_calls,
         register_count: compiler.register_high_water,
     })
 }
@@ -132,6 +138,8 @@ impl Compiler {
             module_loop_controls: Vec::new(),
             module_defers: Vec::new(),
             module_returns: Vec::new(),
+            module_calls: Vec::new(),
+            module_hoisted_functions: BTreeSet::new(),
             functions: Vec::new(),
             current_function: None,
             current_function_scope: None,
@@ -169,6 +177,7 @@ impl Compiler {
                         const_value: None,
                     },
                 );
+                self.module_hoisted_functions.insert(decl.name.clone());
             }
         }
         Ok(())
@@ -308,6 +317,14 @@ impl Compiler {
         }
     }
 
+    pub(super) fn record_call(&mut self, call: CompiledCall) {
+        if let Some(index) = self.current_function {
+            self.functions[index].calls.push(call);
+        } else {
+            self.module_calls.push(call);
+        }
+    }
+
     pub(super) fn compile_function(
         &mut self,
         name: &str,
@@ -325,6 +342,7 @@ impl Compiler {
             loop_controls: Vec::new(),
             defers: Vec::new(),
             returns: Vec::new(),
+            calls: Vec::new(),
             register_count: 0,
         });
         let saved_next = self.next_register;
@@ -377,7 +395,7 @@ impl Compiler {
         let saved_loop_scopes = core::mem::take(&mut self.loop_scope_stack);
         let result = match body {
             FnBody::Block(block) => self.analyze_block(block),
-            FnBody::Expr(expr) => self.analyze_expr(expr),
+            FnBody::Expr(expr) => self.analyze_return(expr.span, Some(expr.as_ref())),
         };
         let function_high = self.register_high_water;
         self.loop_stack = saved_loops;

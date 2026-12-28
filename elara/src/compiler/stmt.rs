@@ -38,7 +38,7 @@ impl Compiler {
     pub(super) fn analyze_statement(&mut self, statement: &Stmt) -> Result<(), CompileError> {
         match &statement.kind {
             StmtKind::Type(_) => Ok(()),
-            StmtKind::Fn(decl) => self.compile_declared_function(decl),
+            StmtKind::Fn(decl) => self.analyze_function_declaration(decl),
             StmtKind::Var(var) => self.analyze_var_decl(var),
             StmtKind::Import(import) => {
                 self.declare_import(import);
@@ -46,7 +46,7 @@ impl Compiler {
             }
             StmtKind::Export(export) => match &export.item {
                 ExportItem::Type(_) | ExportItem::Names(_) => Ok(()),
-                ExportItem::Fn(decl) => self.compile_declared_function(decl),
+                ExportItem::Fn(decl) => self.analyze_function_declaration(decl),
                 ExportItem::Var(var) => self.analyze_var_decl(var),
             },
             StmtKind::Defer(defer) => self.analyze_defer(defer),
@@ -68,6 +68,31 @@ impl Compiler {
             StmtKind::Assign { op, target, value } => self.analyze_assignment(*op, target, value),
             StmtKind::Expr(expr_stmt) => self.analyze_expr(&expr_stmt.expr),
         }
+    }
+
+    pub(super) fn analyze_function_declaration(
+        &mut self,
+        decl: &FnDecl,
+    ) -> Result<(), CompileError> {
+        let at_module_top = self.current_function.is_none() && self.scopes.len() == 2;
+        let hoisted_module = at_module_top && self.module_hoisted_functions.contains(&decl.name);
+        if !hoisted_module {
+            if self.current_scope_contains(&decl.name) {
+                return Err(CompileError::syntax(
+                    format!("Duplicate binding '{}' in this scope", decl.name),
+                    decl.span,
+                ));
+            }
+            self.insert_symbol_current(
+                decl.name.clone(),
+                Symbol {
+                    kind: SymbolKind::Function,
+                    register: None,
+                    const_value: None,
+                },
+            );
+        }
+        self.compile_declared_function(decl)
     }
 
     pub(super) fn compile_declared_function(&mut self, decl: &FnDecl) -> Result<(), CompileError> {

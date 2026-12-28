@@ -244,6 +244,25 @@ pub struct CompiledAssignment {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct CompiledArgument {
+    pub expr: CompiledExpr,
+    pub spread: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum CallStep {
+    EvaluateCallee,
+    EvaluateArgument { index: usize, spread: bool },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CompiledCall {
+    pub callee: CompiledExpr,
+    pub arguments: Vec<CompiledArgument>,
+    pub steps: Vec<CallStep>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct CompiledFunction {
     pub name: String,
     pub bindings: Vec<CompiledBinding>,
@@ -253,6 +272,7 @@ pub struct CompiledFunction {
     pub loop_controls: Vec<CompiledLoopControl>,
     pub defers: Vec<CompiledDefer>,
     pub returns: Vec<CompiledReturn>,
+    pub calls: Vec<CompiledCall>,
     pub register_count: u8,
 }
 
@@ -273,6 +293,7 @@ pub struct CompiledModule {
     pub loop_controls: Vec<CompiledLoopControl>,
     pub defers: Vec<CompiledDefer>,
     pub returns: Vec<CompiledReturn>,
+    pub calls: Vec<CompiledCall>,
     pub register_count: u8,
 }
 

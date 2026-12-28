@@ -1,6 +1,9 @@
 use crate::ast::{Expr, ExprKind, InterpPart, MapKey};
 
-use super::{CompileError, CompiledExpr, CompiledExprKind, Compiler, SymbolKind};
+use super::{
+    CallStep, CompileError, CompiledArgument, CompiledCall, CompiledExpr, CompiledExprKind,
+    Compiler, SymbolKind,
+};
 
 impl Compiler {
     pub(super) fn analyze_expr(&mut self, expr: &Expr) -> Result<(), CompileError> {
@@ -37,9 +40,27 @@ impl Compiler {
             }
             ExprKind::Call { callee, args } => {
                 self.analyze_expr(callee)?;
-                for arg in args {
+                let callee_info = self.compile_expr_info(callee)?;
+                let mut arguments = Vec::with_capacity(args.len());
+                let mut steps = Vec::with_capacity(args.len() + 1);
+                steps.push(CallStep::EvaluateCallee);
+                for (index, arg) in args.iter().enumerate() {
                     self.analyze_expr(&arg.expr)?;
+                    let info = self.compile_expr_info(&arg.expr)?;
+                    arguments.push(CompiledArgument {
+                        expr: info,
+                        spread: arg.spread,
+                    });
+                    steps.push(CallStep::EvaluateArgument {
+                        index,
+                        spread: arg.spread,
+                    });
                 }
+                self.record_call(CompiledCall {
+                    callee: callee_info,
+                    arguments,
+                    steps,
+                });
                 Ok(())
             }
             ExprKind::Index { object, index } => {
