@@ -10,12 +10,15 @@ mod if_expr;
 mod ir;
 mod iterable;
 mod loops;
+mod matcher;
 mod place;
 mod range;
 mod returns;
 mod stmt;
 
-pub use destructure::{PatternBindError, bind_destructuring};
+pub use destructure::{
+    PatternBindError, bind_destructuring, bind_destructuring_with_types, match_pattern_bindings,
+};
 pub use error::CompileError;
 pub use ir::{
     AssignmentStep, CompiledAssignment, CompiledBinding, CompiledBlockValue, CompiledBranch,
@@ -25,6 +28,7 @@ pub use ir::{
     CompiledRangeBinding, CompiledReturn, ConstValue, LoopControlKind, Truthiness,
 };
 pub use iterable::{IterableError, IterableItem, IterableIterator, IterableValue};
+pub use matcher::{MatchArm, MatchRuntimeError, MatchSuccess, evaluate_match};
 pub use place::{PlaceError, check_array_write_index, check_table_write_target};
 pub use range::{RangeError, RangeIterator, RangeNumber};
 
