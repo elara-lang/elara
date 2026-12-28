@@ -8,7 +8,7 @@ use crate::ast::{
 
 use super::{
     AssignmentStep, CompileError, CompiledAssignment, CompiledBinding, CompiledBlockValue,
-    CompiledPlace, CompiledPlaceKind, Compiler, Symbol, SymbolKind,
+    CompiledPlace, CompiledPlaceKind, Compiler, Symbol, SymbolKind, validate_pattern,
 };
 
 impl Compiler {
@@ -108,6 +108,7 @@ impl Compiler {
     }
 
     pub(super) fn analyze_var_decl(&mut self, var: &VarDecl) -> Result<(), CompileError> {
+        validate_pattern(&var.pattern, &self.types)?;
         let mut names = Vec::new();
         collect_pattern_names(&var.pattern, &mut names);
         let mut seen = BTreeSet::new();
@@ -301,6 +302,7 @@ impl Compiler {
         &mut self,
         pattern: &Pattern,
     ) -> Result<(), CompileError> {
+        validate_pattern(pattern, &self.types)?;
         let mut names = Vec::new();
         collect_pattern_names(pattern, &mut names);
         let mut seen = BTreeSet::new();

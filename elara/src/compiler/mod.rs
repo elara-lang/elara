@@ -1,6 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ast::{ExportItem, FnBody, FnParams, Module, Span, StmtKind};
+use crate::types::decl::ModuleTypes;
+use crate::types::resolve_module;
 
 mod destructure;
 mod error;
@@ -11,6 +13,7 @@ mod ir;
 mod iterable;
 mod loops;
 mod matcher;
+mod pattern_validate;
 mod place;
 mod range;
 mod returns;
@@ -32,6 +35,7 @@ pub use iterable::{IterableError, IterableItem, IterableIterator, IterableValue}
 pub use matcher::{
     MatchArm, MatchRuntimeError, MatchSuccess, evaluate_match, evaluate_match_with_allocator,
 };
+pub use pattern_validate::validate_pattern;
 pub use place::{PlaceError, check_array_write_index, check_table_write_target};
 pub use range::{RangeError, RangeIterator, RangeNumber};
 
@@ -64,6 +68,7 @@ pub(super) struct Scope {
 }
 
 pub(super) struct Compiler {
+    pub(super) types: ModuleTypes,
     pub(super) scopes: Vec<Scope>,
     pub(super) pending: Vec<Vec<String>>,
     pub(super) module_bindings: Vec<CompiledBinding>,
@@ -85,7 +90,13 @@ pub(super) struct Compiler {
 }
 
 pub fn compile_module(module: &Module) -> Result<CompiledModule, CompileError> {
-    let mut compiler = Compiler::new();
+    let module_types = resolve_module(module).map_err(|error| CompileError {
+        status: error.status,
+        message: error.message,
+        line: error.line,
+        column: error.column,
+    })?;
+    let mut compiler = Compiler::new(module_types);
     compiler.scopes.push(prelude_scope());
     compiler.push_scope();
     compiler.hoist_functions(module)?;
@@ -108,8 +119,9 @@ pub fn compile_module(module: &Module) -> Result<CompiledModule, CompileError> {
 }
 
 impl Compiler {
-    fn new() -> Self {
+    fn new(types: ModuleTypes) -> Self {
         Self {
+            types,
             scopes: Vec::new(),
             pending: Vec::new(),
             module_bindings: Vec::new(),

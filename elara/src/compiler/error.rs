@@ -12,13 +12,17 @@ pub struct CompileError {
 }
 
 impl CompileError {
-    pub(crate) fn syntax(message: impl Into<String>, span: Span) -> Self {
+    pub(crate) fn at(status: ElaraStatus, message: impl Into<String>, span: Span) -> Self {
         Self {
-            status: ElaraStatus::ErrSyntax,
+            status,
             message: message.into(),
             line: span.line,
             column: span.column,
         }
+    }
+
+    pub(crate) fn syntax(message: impl Into<String>, span: Span) -> Self {
+        Self::at(ElaraStatus::ErrSyntax, message, span)
     }
 }
 
