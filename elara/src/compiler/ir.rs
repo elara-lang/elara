@@ -199,6 +199,8 @@ pub struct CompiledReturn {
     pub value: Option<CompiledExpr>,
     pub span: Span,
     pub defer_order: Vec<u32>,
+    pub direct_call: bool,
+    pub tail_call: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -292,6 +294,11 @@ impl CompiledFunction {
     #[must_use]
     pub fn binding(&self, name: &str) -> Option<&CompiledBinding> {
         self.bindings.iter().find(|binding| binding.name == name)
+    }
+
+    #[must_use]
+    pub fn has_defer(&self) -> bool {
+        !self.defers.is_empty()
     }
 }
 

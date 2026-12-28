@@ -1,4 +1,4 @@
-use crate::ast::{BindingKind, DeferBody, DeferStmt, Expr, Span};
+use crate::ast::{BindingKind, DeferBody, DeferStmt, Expr, ExprKind, Span};
 
 use super::stmt::collect_pattern_names;
 use super::{CompileError, CompiledDefer, CompiledDeferKind, CompiledReturn, Compiler};
@@ -19,11 +19,19 @@ impl Compiler {
             }
             None => None,
         };
+        let direct_call = value.is_some_and(|expr| {
+            matches!(
+                expr.kind,
+                ExprKind::Call { .. } | ExprKind::MethodCall { .. }
+            )
+        });
         let defer_order = self.collect_defers_for_exit(boundary);
         self.record_return(CompiledReturn {
             value: value_info,
             span,
             defer_order,
+            direct_call,
+            tail_call: false,
         });
         Ok(())
     }

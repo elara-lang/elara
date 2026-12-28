@@ -24,6 +24,7 @@ mod place;
 mod range;
 mod returns;
 mod stmt;
+mod tailcall;
 mod variadics;
 
 pub use callable::{
@@ -53,6 +54,7 @@ pub use methods::{ARRAY_METHODS, MethodError, ResolvedMethod, resolve_method};
 pub use pattern_validate::validate_pattern;
 pub use place::{PlaceError, check_array_write_index, check_table_write_target};
 pub use range::{RangeError, RangeIterator, RangeNumber};
+pub use tailcall::{TailCallError, TailCallRuntime, TraceEntry};
 pub use variadics::{
     collect_variadic_rest, construct_array, construct_tuple, expand_spread_values,
 };
@@ -536,6 +538,12 @@ impl Compiler {
             FnBody::Block(block) => self.analyze_block(block),
             FnBody::Expr(expr) => self.analyze_return(expr.span, Some(expr.as_ref())),
         };
+        if result.is_ok() {
+            let has_defer = self.functions[function_index].has_defer();
+            for return_stmt in &mut self.functions[function_index].returns {
+                return_stmt.tail_call = return_stmt.direct_call && !has_defer;
+            }
+        }
         let function_high = self.register_high_water;
         self.loop_stack = saved_loops;
         self.loop_scope_stack = saved_loop_scopes;
