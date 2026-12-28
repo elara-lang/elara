@@ -10,7 +10,7 @@ use super::{ParseError, Parser};
 impl<'a> Parser<'a> {
     pub(super) fn parse_type_decl(&mut self) -> Result<TypeDecl, ParseError> {
         let start = self.expect(TokenKind::KwType, "'type'")?;
-        let name = self.expect_ident("type name")?;
+        let name = self.expect_type_name()?;
         self.expect(TokenKind::Assign, "'='")?;
         let def = self.parse_type_def()?;
         let end = self.previous;
