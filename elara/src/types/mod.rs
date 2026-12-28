@@ -1,6 +1,7 @@
 pub mod check;
 pub mod decl;
 pub mod info;
+pub mod runtime;
 pub mod static_type;
 
 pub use check::check_module;
@@ -10,4 +11,10 @@ pub use decl::{
     VariantInfo, is_builtin_type, resolve_module,
 };
 pub use info::{ObjTypeInfo, TypeRef, TypeTag, check_type, render_type};
+pub use runtime::{
+    RuntimeType, RuntimeTypeError, check_binding, check_call_arguments, check_enum_construction,
+    check_method_self, check_parameter, check_pattern_binding, check_return, check_runtime_value,
+    check_struct_construction, check_struct_field_assignment, matches_runtime_type,
+    pattern_binding_matches, resolve_runtime_type, value_type_name,
+};
 pub use static_type::StaticType;
