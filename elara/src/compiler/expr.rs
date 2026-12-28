@@ -1,0 +1,112 @@
+use crate::ast::{Expr, ExprKind, InterpPart, MapKey};
+
+use super::{CompileError, Compiler};
+
+impl Compiler {
+    pub(super) fn analyze_expr(&mut self, expr: &Expr) -> Result<(), CompileError> {
+        match &expr.kind {
+            ExprKind::Literal(_) | ExprKind::SelfExpr => Ok(()),
+            ExprKind::Ident(name) => {
+                let _ = self.resolve_identifier(name, expr.span)?;
+                Ok(())
+            }
+            ExprKind::Unary { expr: operand, .. } => self.analyze_expr(operand),
+            ExprKind::Binary { left, right, .. } => {
+                self.analyze_expr(left)?;
+                self.analyze_expr(right)
+            }
+            ExprKind::Assign { target, value, .. } => self.analyze_assignment(target, value),
+            ExprKind::Ternary {
+                condition,
+                then_expr,
+                else_expr,
+            } => {
+                self.analyze_expr(condition)?;
+                self.analyze_expr(then_expr)?;
+                self.analyze_expr(else_expr)
+            }
+            ExprKind::Range {
+                start, end, step, ..
+            } => {
+                self.analyze_expr(start)?;
+                self.analyze_expr(end)?;
+                if let Some(step) = step {
+                    self.analyze_expr(step)?;
+                }
+                Ok(())
+            }
+            ExprKind::Call { callee, args } => {
+                self.analyze_expr(callee)?;
+                for arg in args {
+                    self.analyze_expr(&arg.expr)?;
+                }
+                Ok(())
+            }
+            ExprKind::Index { object, index } => {
+                self.analyze_expr(object)?;
+                self.analyze_expr(index)
+            }
+            ExprKind::Field { object, .. } => self.analyze_expr(object),
+            ExprKind::MethodCall { object, args, .. } => {
+                self.analyze_expr(object)?;
+                for arg in args {
+                    self.analyze_expr(&arg.expr)?;
+                }
+                Ok(())
+            }
+            ExprKind::Array(args) => {
+                for arg in args {
+                    self.analyze_expr(&arg.expr)?;
+                }
+                Ok(())
+            }
+            ExprKind::Map(entries) => {
+                for entry in entries {
+                    if let MapKey::Computed(key) = &entry.key {
+                        self.analyze_expr(key)?;
+                    }
+                    self.analyze_expr(&entry.value)?;
+                }
+                Ok(())
+            }
+            ExprKind::StructLiteral { fields, .. } => {
+                for field in fields {
+                    self.analyze_expr(&field.value)?;
+                }
+                Ok(())
+            }
+            ExprKind::EnumConstructor { args, .. } => {
+                for arg in args {
+                    self.analyze_expr(&arg.expr)?;
+                }
+                Ok(())
+            }
+            ExprKind::Function(literal) => {
+                self.compile_function("<anonymous>", &literal.params, &literal.body, None)
+            }
+            ExprKind::If(if_expr) => self.analyze_if_expr(if_expr),
+            ExprKind::Match(match_expr) => self.analyze_match_expr(match_expr),
+            ExprKind::Block(block) => self.analyze_block(block),
+            ExprKind::Tuple(elements) => {
+                for element in elements {
+                    self.analyze_expr(element)?;
+                }
+                Ok(())
+            }
+            ExprKind::Yield(value) => {
+                if let Some(value) = value {
+                    self.analyze_expr(value)?;
+                }
+                Ok(())
+            }
+            ExprKind::InterpString(parts) => {
+                for part in parts {
+                    if let InterpPart::Expr(inner) = part {
+                        self.analyze_expr(inner)?;
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
+}
