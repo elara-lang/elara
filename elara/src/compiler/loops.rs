@@ -22,6 +22,7 @@ impl Compiler {
         );
         let result = self.analyze_block(&while_stmt.body);
         self.loop_stack.pop();
+        self.loop_scope_stack.pop();
         result
     }
 
@@ -29,6 +30,7 @@ impl Compiler {
         let _ = self.enter_loop(CompiledLoopKind::Loop, loop_stmt.span);
         let result = self.analyze_block(&loop_stmt.body);
         self.loop_stack.pop();
+        self.loop_scope_stack.pop();
         result
     }
 
@@ -72,6 +74,7 @@ impl Compiler {
             );
             let body_result = self.analyze_block(&for_stmt.body);
             self.loop_stack.pop();
+            self.loop_scope_stack.pop();
             body_result
         })();
         self.pop_scope();
@@ -107,6 +110,7 @@ impl Compiler {
             );
             let body_result = self.analyze_block(&for_stmt.body);
             self.loop_stack.pop();
+            self.loop_scope_stack.pop();
             body_result
         })();
         self.pop_scope();
@@ -132,6 +136,7 @@ impl Compiler {
             span,
         });
         self.loop_stack.push(id);
+        self.loop_scope_stack.push(self.scopes.len());
         id
     }
 
@@ -144,10 +149,16 @@ impl Compiler {
         let Some(target_loop) = self.loop_stack.last().copied() else {
             return Err(CompileError::syntax(outside_message, span));
         };
+        let defer_order = self
+            .loop_scope_stack
+            .last()
+            .map(|boundary| self.collect_defers_for_exit(*boundary))
+            .unwrap_or_default();
         self.record_loop_control(CompiledLoopControl {
             kind,
             target_loop,
             span,
+            defer_order,
         });
         Ok(())
     }

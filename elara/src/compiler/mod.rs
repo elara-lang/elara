@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ast::{ExportItem, FnBody, FnParams, Module, Span, StmtKind};
 
+mod destructure;
 mod error;
 mod expr;
 mod folding;
@@ -11,15 +12,17 @@ mod iterable;
 mod loops;
 mod place;
 mod range;
+mod returns;
 mod stmt;
 
+pub use destructure::{PatternBindError, bind_destructuring};
 pub use error::CompileError;
 pub use ir::{
     AssignmentStep, CompiledAssignment, CompiledBinding, CompiledBlockValue, CompiledBranch,
-    CompiledElseBranch, CompiledExpr, CompiledExprKind, CompiledFunction, CompiledIf,
-    CompiledIterableBinding, CompiledIterableBindings, CompiledLoop, CompiledLoopControl,
-    CompiledLoopKind, CompiledModule, CompiledPlace, CompiledPlaceKind, CompiledRangeBinding,
-    ConstValue, LoopControlKind, Truthiness,
+    CompiledDefer, CompiledDeferKind, CompiledElseBranch, CompiledExpr, CompiledExprKind,
+    CompiledFunction, CompiledIf, CompiledIterableBinding, CompiledIterableBindings, CompiledLoop,
+    CompiledLoopControl, CompiledLoopKind, CompiledModule, CompiledPlace, CompiledPlaceKind,
+    CompiledRangeBinding, CompiledReturn, ConstValue, LoopControlKind, Truthiness,
 };
 pub use iterable::{IterableError, IterableItem, IterableIterator, IterableValue};
 pub use place::{PlaceError, check_array_write_index, check_table_write_target};
@@ -50,6 +53,7 @@ pub(super) struct Symbol {
 pub(super) struct Scope {
     pub(super) bindings: BTreeMap<String, Symbol>,
     pub(super) saved_register: u8,
+    pub(super) defers: Vec<u32>,
 }
 
 pub(super) struct Compiler {
@@ -60,10 +64,15 @@ pub(super) struct Compiler {
     pub(super) module_ifs: Vec<CompiledIf>,
     pub(super) module_loops: Vec<CompiledLoop>,
     pub(super) module_loop_controls: Vec<CompiledLoopControl>,
+    pub(super) module_defers: Vec<CompiledDefer>,
+    pub(super) module_returns: Vec<CompiledReturn>,
     pub(super) functions: Vec<CompiledFunction>,
     pub(super) current_function: Option<usize>,
+    pub(super) current_function_scope: Option<usize>,
     pub(super) loop_stack: Vec<u32>,
+    pub(super) loop_scope_stack: Vec<usize>,
     pub(super) next_loop_id: u32,
+    pub(super) next_defer_id: u32,
     pub(super) next_register: u8,
     pub(super) register_high_water: u8,
 }
@@ -85,6 +94,8 @@ pub fn compile_module(module: &Module) -> Result<CompiledModule, CompileError> {
         ifs: compiler.module_ifs,
         loops: compiler.module_loops,
         loop_controls: compiler.module_loop_controls,
+        defers: compiler.module_defers,
+        returns: compiler.module_returns,
         register_count: compiler.register_high_water,
     })
 }
@@ -99,10 +110,15 @@ impl Compiler {
             module_ifs: Vec::new(),
             module_loops: Vec::new(),
             module_loop_controls: Vec::new(),
+            module_defers: Vec::new(),
+            module_returns: Vec::new(),
             functions: Vec::new(),
             current_function: None,
+            current_function_scope: None,
             loop_stack: Vec::new(),
+            loop_scope_stack: Vec::new(),
             next_loop_id: 0,
+            next_defer_id: 0,
             next_register: 1,
             register_high_water: 1,
         }
@@ -142,6 +158,7 @@ impl Compiler {
         self.scopes.push(Scope {
             bindings: BTreeMap::new(),
             saved_register: self.next_register,
+            defers: Vec::new(),
         });
     }
 
@@ -255,6 +272,22 @@ impl Compiler {
         }
     }
 
+    pub(super) fn record_defer(&mut self, defer: CompiledDefer) {
+        if let Some(index) = self.current_function {
+            self.functions[index].defers.push(defer);
+        } else {
+            self.module_defers.push(defer);
+        }
+    }
+
+    pub(super) fn record_return(&mut self, return_stmt: CompiledReturn) {
+        if let Some(index) = self.current_function {
+            self.functions[index].returns.push(return_stmt);
+        } else {
+            self.module_returns.push(return_stmt);
+        }
+    }
+
     pub(super) fn compile_function(
         &mut self,
         name: &str,
@@ -270,13 +303,17 @@ impl Compiler {
             ifs: Vec::new(),
             loops: Vec::new(),
             loop_controls: Vec::new(),
+            defers: Vec::new(),
+            returns: Vec::new(),
             register_count: 0,
         });
         let saved_next = self.next_register;
         let saved_high = self.register_high_water;
         let saved_current = self.current_function;
+        let saved_function_scope = self.current_function_scope;
         self.push_scope();
         self.current_function = Some(function_index);
+        self.current_function_scope = Some(self.scopes.len() - 1);
         self.next_register = u8::from(method_type.is_some());
         self.register_high_water = self.next_register.max(1);
 
@@ -317,14 +354,17 @@ impl Compiler {
         }
 
         let saved_loops = core::mem::take(&mut self.loop_stack);
+        let saved_loop_scopes = core::mem::take(&mut self.loop_scope_stack);
         let result = match body {
             FnBody::Block(block) => self.analyze_block(block),
             FnBody::Expr(expr) => self.analyze_expr(expr),
         };
         let function_high = self.register_high_water;
         self.loop_stack = saved_loops;
+        self.loop_scope_stack = saved_loop_scopes;
         self.pop_scope();
         self.current_function = saved_current;
+        self.current_function_scope = saved_function_scope;
         self.next_register = saved_next;
         self.register_high_water = saved_high;
         self.functions[function_index].register_count = function_high;
@@ -347,5 +387,6 @@ fn prelude_scope() -> Scope {
     Scope {
         bindings,
         saved_register: 0,
+        defers: Vec::new(),
     }
 }
