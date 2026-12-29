@@ -1,9 +1,9 @@
 use core::ptr::null_mut;
 
-use crate::gc::{GC_BLACK, GC_FIXED, GC_GRAY, GC_WHITE0};
-use crate::value::Value;
+use crate::gc::{GC_BLACK, GC_FIXED, GC_GRAY};
+use crate::value::{ObjType, Value};
 
-use super::mark::{mark_children, mark_value, object_work};
+use super::mark::{mark_children, mark_header, mark_value, object_work};
 use super::sweep::{free_object, is_sweepable};
 use super::{GcContext, GcError, GcPhase};
 
@@ -13,9 +13,7 @@ impl GcContext<'_> {
         while !self.gray.is_empty() {
             self.propagate_one();
         }
-        self.phase = GcPhase::Sweep;
-        self.sweep_current = *self.all_objects;
-        self.sweep_prev = null_mut();
+        self.finish_atomic();
         while !self.sweep_current.is_null() {
             self.sweep_one();
         }
@@ -32,12 +30,7 @@ impl GcContext<'_> {
                 self.propagate_one();
             }
             GcPhase::Atomic => {
-                self.sweep_current = *self.all_objects;
-                self.sweep_prev = null_mut();
-                self.phase = GcPhase::Sweep;
-                if self.sweep_current.is_null() {
-                    self.phase = GcPhase::Pause;
-                }
+                self.finish_atomic();
             }
             GcPhase::Sweep => {
                 self.sweep_one();
@@ -53,12 +46,14 @@ impl GcContext<'_> {
             // SAFETY: `current` is a live object on the list.
             unsafe {
                 if (*current).gc_color != GC_FIXED {
-                    (*current).gc_color = GC_WHITE0;
+                    (*current).gc_color = self.current_white;
                 }
                 current = (*current).next;
             }
         }
         self.gray.clear();
+        self.gray_again.clear();
+        self.weak_tables.clear();
         let roots: Vec<Value> = [
             &self.roots,
             &self.fiber_roots,
@@ -91,10 +86,64 @@ impl GcContext<'_> {
                 (*header).gc_color = GC_BLACK;
             }
         }
-        mark_children(header, &mut self.gray);
+        mark_children(header, &mut self.gray, &mut self.weak_tables);
         if self.gray.is_empty() {
             self.phase = GcPhase::Atomic;
         }
+    }
+
+    fn finish_atomic(&mut self) {
+        loop {
+            let fibers: Vec<*mut crate::value::GcHeader> = self
+                .fiber_roots
+                .iter()
+                .filter_map(|value| {
+                    if value.is_obj_type(ObjType::Fiber) {
+                        Some(value.as_obj())
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            for fiber in fibers {
+                // SAFETY: Fiber root pointers are live GC objects.
+                unsafe {
+                    if (*fiber).gc_color == GC_BLACK {
+                        mark_children(fiber, &mut self.gray, &mut self.weak_tables);
+                    }
+                }
+            }
+            for header in self.gray_again.drain(..) {
+                mark_header(header, &mut self.gray);
+            }
+            if self.gray.is_empty() && self.gray_again.is_empty() {
+                break;
+            }
+            while let Some(header) = self.gray.pop() {
+                // SAFETY: Gray entries are live objects from the object list.
+                unsafe {
+                    if (*header).gc_color == GC_GRAY {
+                        (*header).gc_color = GC_BLACK;
+                    }
+                }
+                mark_children(header, &mut self.gray, &mut self.weak_tables);
+            }
+        }
+
+        let white = self.current_white;
+        while let Some(table) = self.weak_tables.pop() {
+            if !table.is_null() {
+                crate::value::table::evict_weak_entries(table, white);
+            }
+        }
+        self.current_white ^= 1;
+        self.sweep_current = *self.all_objects;
+        self.sweep_prev = null_mut();
+        self.phase = if self.sweep_current.is_null() {
+            GcPhase::Pause
+        } else {
+            GcPhase::Sweep
+        };
     }
 
     fn sweep_one(&mut self) {
@@ -106,7 +155,8 @@ impl GcContext<'_> {
         // SAFETY: `current` is a live object on the object list.
         let (next, color, object_type) =
             unsafe { ((*current).next, (*current).gc_color, (*current).obj_type) };
-        let should_free = color == GC_WHITE0 && color != GC_FIXED && is_sweepable(object_type);
+        let other_white = self.current_white ^ 1;
+        let should_free = color == other_white && color != GC_FIXED && is_sweepable(object_type);
         if should_free {
             if self.sweep_prev.is_null() {
                 *self.all_objects = next;
@@ -117,7 +167,7 @@ impl GcContext<'_> {
             free_object(self, current);
         } else {
             // SAFETY: `current` is a live object on the object list.
-            unsafe { (*current).gc_color = GC_WHITE0 };
+            unsafe { (*current).gc_color = self.current_white };
             self.sweep_prev = current;
         }
         self.sweep_current = next;
