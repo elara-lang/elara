@@ -35,7 +35,8 @@ pub use string::{
     STR_FLAG_INTERNED, fnv1a_hash,
 };
 pub use table::{
-    TableError, TableInvoker, table_contains, table_entries, table_equal, table_from_entries,
-    table_get, table_get_metatable, table_len, table_set, table_set_metatable,
+    TableError, TableInvoker, table_contains, table_entries, table_equal, table_freeze,
+    table_from_entries, table_get, table_get_metatable, table_get_named, table_len, table_set,
+    table_set_metatable,
 };
 pub use table_keys::{TableKeyError, validate_table_key};

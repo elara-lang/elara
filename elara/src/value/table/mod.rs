@@ -9,8 +9,8 @@ use crate::status::ElaraStatus;
 use crate::types::value_type_name;
 
 use super::{
-    GcHeader, ObjString, ObjTable, ObjType, TABLE_FLAG_WEAK_K, TABLE_FLAG_WEAK_V, TableKeyError,
-    Value, validate_table_key,
+    GcHeader, ObjString, ObjTable, ObjType, TABLE_FLAG_FROZEN, TABLE_FLAG_WEAK_K,
+    TABLE_FLAG_WEAK_V, TableKeyError, Value, validate_table_key,
 };
 
 const MAX_METATABLE_DEPTH: usize = 100;
@@ -252,6 +252,20 @@ pub fn table_contains(table: Value, key: Value) -> Result<bool, TableError> {
 pub fn table_entries(table: Value) -> Result<Vec<(Value, Value)>, TableError> {
     let pointer = as_table(table)?;
     Ok(hash::entries(pointer))
+}
+
+pub fn table_get_named(table: Value, name: &str) -> Result<Option<Value>, TableError> {
+    let pointer = as_table(table)?;
+    Ok(meta::lookup_named(pointer, name))
+}
+
+pub fn table_freeze(table: Value) -> Result<Value, TableError> {
+    let pointer = as_table(table)?;
+    // SAFETY: `as_table` verified the value is tagged as a live ObjTable.
+    unsafe {
+        (*pointer).flags |= TABLE_FLAG_FROZEN;
+    }
+    Ok(table)
 }
 
 pub fn table_equal(
