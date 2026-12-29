@@ -1,10 +1,52 @@
 #![allow(dead_code)]
 
+use core::ffi::CStr;
+use std::cell::RefCell;
+use std::ffi::CString;
+
 use elara::ast::{ExportItem, Expr, FnDecl, Module, Pattern, PatternKind, StmtKind, VarDecl};
 use elara::compiler::{CompileError, CompiledModule, PatternBindError, compile_module};
+use elara::ffi::FfiStatus;
 use elara::parser::parse_module;
 use elara::status::ElaraStatus;
 use elara::value::{ObjArray, Value};
+
+pub const TEST_HASH_SEED: u64 = 0x1234_5678_9ABC_DEF0;
+
+thread_local! {
+    static LAST_SOURCE_ERROR: RefCell<String> = const { RefCell::new(String::new()) };
+}
+
+pub fn test_state() -> *mut elara::ElaraState {
+    let mut config = elara::elara_default_config();
+    config.hash_seed = TEST_HASH_SEED;
+    elara::elara_open_with_config(&config)
+}
+
+pub fn last_source_error() -> String {
+    LAST_SOURCE_ERROR.with(|slot| slot.borrow().clone())
+}
+
+pub fn run_source(src: &str) -> Result<Value, ElaraStatus> {
+    let state = test_state();
+    assert!(!state.is_null());
+    let name = CString::new("test").expect("module name");
+    let source = CString::new(src).expect("source without NUL");
+    let mut result = Value::NIL;
+    let status = elara::elara_eval(state, name.as_ptr(), source.as_ptr(), &mut result);
+    // SAFETY: `state` is a live state pointer.
+    let message = unsafe { CStr::from_ptr(elara::elara_last_error(state)) }
+        .to_string_lossy()
+        .into_owned();
+    LAST_SOURCE_ERROR.with(|slot| *slot.borrow_mut() = message);
+    let internal_status = ElaraStatus::from(status);
+    elara::elara_close(state);
+    if status == FfiStatus::Ok {
+        Ok(result)
+    } else {
+        Err(internal_status)
+    }
+}
 
 pub fn parse_ok(source: &str) -> Module {
     parse_module(source).unwrap_or_else(|error| panic!("parse failed: {}", error.message))
