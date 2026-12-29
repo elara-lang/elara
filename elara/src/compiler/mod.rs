@@ -7,6 +7,7 @@ use crate::types::info::TypeTag;
 use crate::types::resolve_module_with_imports;
 use crate::types::static_type::{StaticType, resolve_annotation};
 
+pub mod bytecode;
 mod callable;
 mod closure;
 mod codegen;
