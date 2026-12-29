@@ -6,6 +6,7 @@ pub mod parser;
 pub mod status;
 pub mod types;
 pub mod value;
+pub mod vm;
 
 pub const VERSION: &str = "1.0.0";
 
