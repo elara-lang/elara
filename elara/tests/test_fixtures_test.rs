@@ -25,3 +25,23 @@ fn default_test_state_uses_fixed_hash_seed_and_closes_cleanly() {
     );
     assert!(!common::last_source_error().is_empty());
 }
+
+#[test]
+fn assert_error_checks_exact_status_and_message() {
+    common::assert_error(
+        elara::status::ElaraStatus::ErrSyntax,
+        "1:1: return outside function",
+        "return 1\n",
+    );
+}
+
+#[test]
+fn compile_to_bytes_round_trips_source_through_elac() {
+    let bytes = common::compile_to_bytes("export const X = 1\n");
+    assert_eq!(&bytes[..8], b"\x1BELARA\0\0");
+    assert!(common::run_bytes(&bytes).is_ok());
+    assert_eq!(
+        common::run_bytes(b"bad").unwrap_err(),
+        elara::status::ElaraStatus::ErrVerify
+    );
+}

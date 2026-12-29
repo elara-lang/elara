@@ -27,6 +27,17 @@ pub fn last_source_error() -> String {
     LAST_SOURCE_ERROR.with(|slot| slot.borrow().clone())
 }
 
+fn state_error(state: *mut elara::ElaraState) -> String {
+    // SAFETY: `state` is a live state pointer.
+    unsafe { CStr::from_ptr(elara::elara_last_error(state)) }
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn record_source_error(message: String) {
+    LAST_SOURCE_ERROR.with(|slot| *slot.borrow_mut() = message);
+}
+
 pub fn run_source(src: &str) -> Result<Value, ElaraStatus> {
     let state = test_state();
     assert!(!state.is_null());
@@ -34,11 +45,7 @@ pub fn run_source(src: &str) -> Result<Value, ElaraStatus> {
     let source = CString::new(src).expect("source without NUL");
     let mut result = Value::NIL;
     let status = elara::elara_eval(state, name.as_ptr(), source.as_ptr(), &mut result);
-    // SAFETY: `state` is a live state pointer.
-    let message = unsafe { CStr::from_ptr(elara::elara_last_error(state)) }
-        .to_string_lossy()
-        .into_owned();
-    LAST_SOURCE_ERROR.with(|slot| *slot.borrow_mut() = message);
+    record_source_error(state_error(state));
     let internal_status = ElaraStatus::from(status);
     elara::elara_close(state);
     if status == FfiStatus::Ok {
@@ -46,6 +53,70 @@ pub fn run_source(src: &str) -> Result<Value, ElaraStatus> {
     } else {
         Err(internal_status)
     }
+}
+
+pub fn compile_to_bytes(src: &str) -> Vec<u8> {
+    let state = test_state();
+    assert!(!state.is_null());
+    let name = CString::new("test").expect("module name");
+    let source = CString::new(src).expect("source without NUL");
+    let mut buffer: *mut u8 = core::ptr::null_mut();
+    let mut length = 0usize;
+    let status = elara::elara_compile_to_bytecode(
+        state,
+        name.as_ptr(),
+        source.as_ptr(),
+        &mut buffer,
+        &mut length,
+    );
+    assert_eq!(
+        status,
+        FfiStatus::Ok,
+        "compile failed: {}",
+        state_error(state)
+    );
+    let bytes = if buffer.is_null() || length == 0 {
+        Vec::new()
+    } else {
+        // SAFETY: The compiler returned a readable buffer of `length` bytes.
+        unsafe { core::slice::from_raw_parts(buffer, length) }.to_vec()
+    };
+    elara::elara_free_buffer(state, buffer, length);
+    elara::elara_close(state);
+    bytes
+}
+
+pub fn run_bytes(bytes: &[u8]) -> Result<Value, ElaraStatus> {
+    let state = test_state();
+    assert!(!state.is_null());
+    let mut closure = Value::NIL;
+    let load_status = elara::elara_load_bytecode(state, bytes.as_ptr(), bytes.len(), &mut closure);
+    if load_status != FfiStatus::Ok {
+        record_source_error(state_error(state));
+        let internal_status = ElaraStatus::from(load_status);
+        elara::elara_close(state);
+        return Err(internal_status);
+    }
+    let mut result = Value::NIL;
+    let status = elara::elara_call(state, closure, core::ptr::null(), 0, &mut result);
+    record_source_error(state_error(state));
+    let internal_status = ElaraStatus::from(status);
+    elara::elara_close(state);
+    if status == FfiStatus::Ok {
+        Ok(result)
+    } else {
+        Err(internal_status)
+    }
+}
+
+pub fn assert_error(status: ElaraStatus, message: &str, src: &str) {
+    let actual_status = match run_source(src) {
+        Ok(_) => panic!("expected status {status:?} for source {src:?}, but execution succeeded"),
+        Err(status) => status,
+    };
+    assert_eq!(actual_status, status, "source={src}");
+    let actual_message = last_source_error();
+    assert_eq!(actual_message, message, "source={src}");
 }
 
 pub fn parse_ok(source: &str) -> Module {
