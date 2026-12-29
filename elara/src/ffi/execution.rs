@@ -1,9 +1,9 @@
 use std::ffi::CString;
-use std::path::{Path, PathBuf};
 
 use crate::compiler::{LoadFrame, parent_logical_key};
 use crate::ffi::compile::{compile_loaded_closure, validate_module_path};
 use crate::ffi::state::ElaraState;
+use crate::library::{ModuleCandidateKind, candidate_paths};
 use crate::status::ElaraStatus;
 use crate::value::{ObjType, Value};
 use crate::vm::{
@@ -21,12 +21,6 @@ impl RuntimeModuleLoader for FfiRuntimeLoader {
         let state = unsafe { &mut *self.state };
         state.load_runtime_module(key, cache)
     }
-}
-
-fn candidate_path(base: &Path, suffix: &str) -> PathBuf {
-    let mut path = base.as_os_str().to_os_string();
-    path.push(suffix);
-    PathBuf::from(path)
 }
 
 impl ElaraState {
@@ -330,7 +324,7 @@ impl ElaraState {
                 return Err(ModuleError { status, message });
             }
         }
-        if self.capabilities & crate::vm::ELARA_CAP_SYS_ENV != 0 {
+        if self.capabilities & (crate::vm::ELARA_CAP_SYS_ENV | crate::vm::ELARA_CAP_NATIVE) != 0 {
             let mut directories = Vec::new();
             if let Some(frame) = self.module_frames.last()
                 && !frame.search_root.is_empty()
@@ -342,25 +336,33 @@ impl ElaraState {
                     directories.push(directory.clone());
                 }
             }
-            for directory in directories {
-                let base = PathBuf::from(&directory).join(key);
-                let candidates = [
-                    (candidate_path(&base, ".elac"), true, false),
-                    (candidate_path(&base, ".ela"), false, false),
-                    (base.join("init.elac"), true, true),
-                    (base.join("init.ela"), false, true),
-                ];
-                for (path, is_bytecode, is_init) in candidates {
-                    let Ok(bytes) = std::fs::read(&path) else {
-                        continue;
-                    };
-                    let rel_dir = if is_init {
-                        key.to_string()
-                    } else {
-                        parent_logical_key(key)
-                    };
-                    let frame = Some(LoadFrame::new(directory.clone(), rel_dir));
-                    return self.load_module_from_bytes(key, &bytes, is_bytecode, frame, cache);
+            for candidate in candidate_paths(&directories, key, self.capabilities) {
+                match candidate.kind {
+                    ModuleCandidateKind::Native => {
+                        if std::fs::metadata(&candidate.path).is_ok() {
+                            return Err(ModuleError::module(format!(
+                                "Native library failed to open: '{key}'"
+                            )));
+                        }
+                    }
+                    ModuleCandidateKind::Bytecode | ModuleCandidateKind::Source => {
+                        let Ok(bytes) = std::fs::read(&candidate.path) else {
+                            continue;
+                        };
+                        let rel_dir = if candidate.is_init {
+                            key.to_string()
+                        } else {
+                            parent_logical_key(key)
+                        };
+                        let frame = Some(LoadFrame::new(candidate.search_root, rel_dir));
+                        return self.load_module_from_bytes(
+                            key,
+                            &bytes,
+                            candidate.kind == ModuleCandidateKind::Bytecode,
+                            frame,
+                            cache,
+                        );
+                    }
                 }
             }
         }

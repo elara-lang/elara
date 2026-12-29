@@ -11,6 +11,8 @@ use elara::compiler::{
 use elara::ffi::{ElaraState, FfiStatus};
 use elara::status::ElaraStatus;
 
+mod library_search_path_cases;
+
 fn compile_bytecode(state: *mut ElaraState, name: &str, source: &str) -> Vec<u8> {
     let name = CString::new(name).unwrap();
     let source = CString::new(source).unwrap();
@@ -329,4 +331,14 @@ fn library_relative_import_uses_same_cache_key_as_logical_name_and_rejects_escap
     assert!(last_error(state).contains("Relative import requires a file anchor"));
     elara::elara_close(state);
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn library_search_path_order_is_script_then_lib_flag_then_local_ini_then_env_then_system_ini() {
+    library_search_path_cases::search_order::run();
+}
+
+#[test]
+fn disabled_filesystem_and_so_candidates_are_skipped_as_not_found() {
+    library_search_path_cases::candidates::run();
 }

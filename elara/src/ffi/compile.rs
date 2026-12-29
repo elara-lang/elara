@@ -1,14 +1,11 @@
 use core::ptr::NonNull;
 use core::slice;
 use std::ffi::CString;
-use std::path::PathBuf;
 
 use crate::compiler::bytecode::{
     BytecodeConstant, BytecodeExportKind, BytecodeLineRun, BytecodeProto, BytecodeUpvalue,
     encode_container, encode_module_payload, encode_module_tables,
 };
-use std::path::Path;
-
 use crate::compiler::{
     CompileError, CompiledModule, LoadFrame, LoadedModule, ModuleInterface, ModuleLoader,
     ModuleSource, ModuleSpecifier, ModuleValueKind, ObjProto, ProtoContext,
@@ -16,6 +13,7 @@ use crate::compiler::{
     parent_logical_key,
 };
 use crate::ffi::state::ElaraState;
+use crate::library::{ModuleCandidateKind, candidate_paths};
 use crate::status::ElaraStatus;
 use crate::value::{GcHeader, ObjString, ObjType, Value};
 use crate::vm::{ObjClosure, verify_and_decode};
@@ -33,12 +31,6 @@ pub(crate) fn validate_module_path(specifier: &str) -> Result<(), (ElaraStatus, 
         )),
         Err(error) => Err((error.status, error.message)),
     }
-}
-
-fn candidate_path(base: &Path, suffix: &str) -> PathBuf {
-    let mut path = base.as_os_str().to_os_string();
-    path.push(suffix);
-    PathBuf::from(path)
 }
 
 pub(crate) fn entry_frame(state: &ElaraState) -> Option<LoadFrame> {
@@ -160,43 +152,48 @@ impl ModuleLoader for FfiCompileLoader {
                 return Err(loader_error(status, message));
             }
         }
-        if state.capabilities & crate::vm::ELARA_CAP_SYS_ENV != 0 {
+        if state.capabilities & (crate::vm::ELARA_CAP_SYS_ENV | crate::vm::ELARA_CAP_NATIVE) != 0 {
             let directories: Vec<String> = match search_root {
                 Some(root) => vec![root.to_string()],
                 None => state.module_search_dirs.clone(),
             };
-            for directory in directories {
-                let base = PathBuf::from(&directory).join(key);
-                let candidates = [
-                    (candidate_path(&base, ".elac"), true, false),
-                    (candidate_path(&base, ".ela"), false, false),
-                    (base.join("init.elac"), true, true),
-                    (base.join("init.ela"), false, true),
-                ];
-                for (path, is_bytecode, is_init) in candidates {
-                    let Ok(bytes) = std::fs::read(&path) else {
-                        continue;
-                    };
-                    let source = if is_bytecode {
-                        let verified = verify_and_decode(&bytes).map_err(|error| {
-                            loader_error(
-                                ElaraStatus::ErrVerify,
-                                format!("Verify error: {}", error.message),
-                            )
-                        })?;
-                        ModuleSource::Bytecode(verified_interface_to_module_interface(&verified))
-                    } else {
-                        ModuleSource::Source(String::from_utf8_lossy(&bytes).into_owned())
-                    };
-                    let rel_dir = if is_init {
-                        key.to_string()
-                    } else {
-                        parent_logical_key(key)
-                    };
-                    return Ok(Some(LoadedModule {
-                        source,
-                        frame: Some(LoadFrame::new(directory, rel_dir)),
-                    }));
+            for candidate in candidate_paths(&directories, key, state.capabilities) {
+                match candidate.kind {
+                    ModuleCandidateKind::Native => {
+                        if std::fs::metadata(&candidate.path).is_ok() {
+                            return Ok(Some(LoadedModule {
+                                source: ModuleSource::Native,
+                                frame: logical_frame(state, key),
+                            }));
+                        }
+                    }
+                    ModuleCandidateKind::Bytecode | ModuleCandidateKind::Source => {
+                        let Ok(bytes) = std::fs::read(&candidate.path) else {
+                            continue;
+                        };
+                        let source = if candidate.kind == ModuleCandidateKind::Bytecode {
+                            let verified = verify_and_decode(&bytes).map_err(|error| {
+                                loader_error(
+                                    ElaraStatus::ErrVerify,
+                                    format!("Verify error: {}", error.message),
+                                )
+                            })?;
+                            ModuleSource::Bytecode(verified_interface_to_module_interface(
+                                &verified,
+                            ))
+                        } else {
+                            ModuleSource::Source(String::from_utf8_lossy(&bytes).into_owned())
+                        };
+                        let rel_dir = if candidate.is_init {
+                            key.to_string()
+                        } else {
+                            parent_logical_key(key)
+                        };
+                        return Ok(Some(LoadedModule {
+                            source,
+                            frame: Some(LoadFrame::new(candidate.search_root, rel_dir)),
+                        }));
+                    }
                 }
             }
         }
