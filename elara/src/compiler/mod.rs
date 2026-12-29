@@ -12,6 +12,7 @@ mod closure;
 mod defer;
 mod destructure;
 mod error;
+mod export;
 mod expr;
 mod folding;
 mod if_expr;
@@ -44,11 +45,12 @@ pub use error::CompileError;
 pub use ir::{
     AssignmentStep, CallStep, CompiledArgument, CompiledAssignment, CompiledBinding,
     CompiledBlockValue, CompiledBranch, CompiledCall, CompiledCapture, CompiledClose,
-    CompiledDefer, CompiledDeferKind, CompiledElseBranch, CompiledExpr, CompiledExprKind,
-    CompiledFunction, CompiledIf, CompiledIterableBinding, CompiledIterableBindings, CompiledLoop,
-    CompiledLoopControl, CompiledLoopKind, CompiledModule, CompiledPcall, CompiledPlace,
-    CompiledPlaceKind, CompiledRangeBinding, CompiledReturn, ConstValue, LoopControlKind,
-    MODULE_EXPORTS_REGISTER, MODULE_FIRST_LOCAL_REGISTER, PcallKind, Truthiness,
+    CompiledDefer, CompiledDeferKind, CompiledElseBranch, CompiledExport, CompiledExportKind,
+    CompiledExpr, CompiledExprKind, CompiledFunction, CompiledIf, CompiledIterableBinding,
+    CompiledIterableBindings, CompiledLoop, CompiledLoopControl, CompiledLoopKind, CompiledModule,
+    CompiledPcall, CompiledPlace, CompiledPlaceKind, CompiledRangeBinding, CompiledReturn,
+    ConstValue, LoopControlKind, MODULE_EXPORTS_REGISTER, MODULE_FIRST_LOCAL_REGISTER, PcallKind,
+    Truthiness,
 };
 pub use iterable::{IterableError, IterableItem, IterableIterator, IterableValue};
 pub use matcher::{
@@ -115,6 +117,8 @@ pub(super) struct Compiler {
     pub(super) module_calls: Vec<CompiledCall>,
     pub(super) module_pcalls: Vec<CompiledPcall>,
     pub(super) module_hoisted_functions: BTreeSet<String>,
+    pub(super) module_exports: Vec<CompiledExport>,
+    pub(super) exported_names: BTreeSet<String>,
     pub(super) functions: Vec<CompiledFunction>,
     pub(super) current_function: Option<usize>,
     pub(super) current_function_scope: Option<usize>,
@@ -182,6 +186,7 @@ pub fn compile_module(module: &Module) -> Result<CompiledModule, CompileError> {
         epilogue,
         hoisted_functions: compiler.module_hoisted_functions,
         hoisted_types,
+        exports: compiler.module_exports,
     })
 }
 
@@ -202,6 +207,8 @@ impl Compiler {
             module_calls: Vec::new(),
             module_pcalls: Vec::new(),
             module_hoisted_functions: BTreeSet::new(),
+            module_exports: Vec::new(),
+            exported_names: BTreeSet::new(),
             functions: Vec::new(),
             current_function: None,
             current_function_scope: None,

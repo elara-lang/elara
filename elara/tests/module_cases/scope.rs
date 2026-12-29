@@ -1,6 +1,6 @@
 use crate::common::*;
 
-use elara::compiler::{CompiledExprKind, ConstValue, MODULE_EXPORTS_REGISTER};
+use elara::compiler::{CompiledExportKind, CompiledExprKind, ConstValue, MODULE_EXPORTS_REGISTER};
 use elara::status::ElaraStatus;
 
 pub fn module_exports_values_and_types_while_private_locals_stay_isolated() {
@@ -11,9 +11,11 @@ let base = 7\n\
 var counter = 1\n\
 const LIMIT = 10\n\
 export let public_value = 3\n\
+export const PUBLIC_LIMIT = 20\n\
 export type Point = struct { x: int, y: int }\n\
 export fn add(a: int, b: int) -> int { return a + b }\n\
 fn later() -> int { return base }\n\
+export { base }\n\
 ";
     let compiled = compile_source(source).expect("module chunk compiles");
     assert_eq!(compiled.exports_register, MODULE_EXPORTS_REGISTER);
@@ -61,6 +63,95 @@ fn later() -> int { return base }\n\
     assert!(!later.captures[0].mutable);
     let add = compiled.function("add").expect("add function");
     assert_eq!(add.fixed_params, 2);
+
+    assert_eq!(
+        compiled
+            .export("public_value")
+            .expect("public_value export")
+            .kind,
+        CompiledExportKind::Snapshot { register: Some(5) }
+    );
+    assert_eq!(
+        compiled.export("base").expect("base export").kind,
+        CompiledExportKind::Snapshot { register: Some(3) }
+    );
+    assert_eq!(
+        compiled
+            .export("PUBLIC_LIMIT")
+            .expect("PUBLIC_LIMIT export")
+            .kind,
+        CompiledExportKind::Const {
+            value: ConstValue::Int(20),
+        }
+    );
+    assert_eq!(
+        compiled.export("add").expect("add export").kind,
+        CompiledExportKind::Function
+    );
+    let point_export = compiled.export("Point").expect("Point export");
+    assert_eq!(point_export.kind, CompiledExportKind::Type);
+    assert!(!point_export.inserts_runtime_value());
+    for private in ["uses_later", "origin", "counter", "LIMIT", "later"] {
+        assert!(
+            compiled.export(private).is_none(),
+            "private binding {private} must not be exported"
+        );
+    }
+    let runtime_names: Vec<_> = compiled
+        .runtime_exports()
+        .map(|export| export.name.as_str())
+        .collect();
+    assert_eq!(
+        runtime_names,
+        ["public_value", "PUBLIC_LIMIT", "add", "base"]
+    );
+
+    for (source, status, message) in [
+        (
+            "export var mutable = 1\n",
+            ElaraStatus::ErrSyntax,
+            "Cannot export mutable binding 'mutable'",
+        ),
+        (
+            "var mutable = 1\nexport { mutable }\n",
+            ElaraStatus::ErrSyntax,
+            "Cannot export mutable binding 'mutable'",
+        ),
+        (
+            "export { missing }\n",
+            ElaraStatus::ErrType,
+            "Unknown binding 'missing'",
+        ),
+        (
+            "export { print }\n",
+            ElaraStatus::ErrType,
+            "Unknown binding 'print'",
+        ),
+        (
+            "type T = int\nexport { T }\n",
+            ElaraStatus::ErrSyntax,
+            "Cannot export type 'T' in a name list; use 'export type'",
+        ),
+        (
+            "let value = 1\nexport { value }\nexport { value }\n",
+            ElaraStatus::ErrType,
+            "Duplicate export 'value'",
+        ),
+        (
+            "export fn f() {}\nexport { f }\n",
+            ElaraStatus::ErrType,
+            "Duplicate export 'f'",
+        ),
+        (
+            "export let T = 1\nexport type T = int\n",
+            ElaraStatus::ErrType,
+            "Duplicate export 'T'",
+        ),
+    ] {
+        let error = compile_source(source).expect_err("invalid export must fail");
+        assert_eq!(error.status, status, "source={source}");
+        assert_eq!(error.message, message, "source={source}");
+    }
 
     let imported =
         compile_source("import \"math\" as m\nlet x = 1\n").expect("top-level import compiles");

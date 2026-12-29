@@ -1,9 +1,8 @@
 use std::collections::BTreeSet;
 
 use crate::ast::{
-    AssignOp, BindingKind, Block, EnumPatternPayload, ExportItem, Expr, ExprKind, FnDecl,
-    ImportKind, ImportStmt, MatchArmBody, MatchExpr, Pattern, PatternKind, Span, Stmt, StmtKind,
-    VarDecl,
+    AssignOp, BindingKind, Block, EnumPatternPayload, Expr, ExprKind, FnDecl, ImportKind,
+    ImportStmt, MatchArmBody, MatchExpr, Pattern, PatternKind, Span, Stmt, StmtKind, VarDecl,
 };
 
 use super::{
@@ -61,11 +60,7 @@ impl Compiler {
                         export.span,
                     ));
                 }
-                match &export.item {
-                    ExportItem::Type(_) | ExportItem::Names(_) => Ok(()),
-                    ExportItem::Fn(decl) => self.analyze_function_declaration(decl),
-                    ExportItem::Var(var) => self.analyze_var_decl(var),
-                }
+                self.analyze_export(export)
             }
             StmtKind::Defer(defer) => self.analyze_defer(defer),
             StmtKind::Return(value) => self.analyze_return(statement.span, value.as_deref()),
