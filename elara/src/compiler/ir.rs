@@ -1,4 +1,9 @@
+use std::collections::BTreeSet;
+
 use crate::ast::{AssignOp, BindingKind, Span};
+
+pub const MODULE_EXPORTS_REGISTER: u8 = 0;
+pub const MODULE_FIRST_LOCAL_REGISTER: u8 = 1;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ConstValue {
@@ -345,6 +350,10 @@ pub struct CompiledModule {
     pub calls: Vec<CompiledCall>,
     pub pcalls: Vec<CompiledPcall>,
     pub register_count: u8,
+    pub exports_register: u8,
+    pub epilogue: CompiledReturn,
+    pub hoisted_functions: BTreeSet<String>,
+    pub hoisted_types: BTreeSet<String>,
 }
 
 impl CompiledModule {
