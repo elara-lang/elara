@@ -1,9 +1,13 @@
+use core::mem::size_of;
+
+use crate::compiler::{Instruction, LineRun, ObjProto, UpvalDesc};
 use crate::gc::{GC_BLACK, GC_FIXED, GC_GRAY};
+use crate::types::ObjTypeInfo;
 use crate::value::{
-    GcHeader, ObjArray, ObjEnum, ObjEnumType, ObjStruct, ObjStructType, ObjTable, ObjTuple,
-    ObjType, Value,
+    FieldDesc, GcHeader, MapEntry, ObjArray, ObjBoxedI64, ObjEnum, ObjEnumType, ObjString,
+    ObjStruct, ObjStructType, ObjTable, ObjTuple, ObjType, Value, VariantDesc,
 };
-use crate::vm::{ObjClosure, ObjFiber, ObjUpvalue};
+use crate::vm::{CallFrame, ObjClosure, ObjFiber, ObjNativeFn, ObjUpvalue};
 
 pub(super) fn mark_value(value: Value, gray: &mut Vec<*mut GcHeader>) {
     if value.is_obj() {
@@ -24,6 +28,93 @@ pub(super) fn mark_header(header: *mut GcHeader, gray: &mut Vec<*mut GcHeader>) 
         (*header).gc_color = GC_GRAY;
     }
     gray.push(header);
+}
+
+pub(super) fn object_work(header: *mut GcHeader) -> u64 {
+    if header.is_null() {
+        return 0;
+    }
+    // SAFETY: Non-null headers are live GC objects.
+    unsafe {
+        match (*header).obj_type {
+            ObjType::String => {
+                let string = &*header.cast::<ObjString>();
+                ObjString::alloc_size(string.byte_len as usize) as u64
+            }
+            ObjType::Array => {
+                let array = &*header.cast::<ObjArray>();
+                size_of::<ObjArray>() as u64 + u64::from(array.capacity) * size_of::<Value>() as u64
+            }
+            ObjType::Table => {
+                let table = &*header.cast::<ObjTable>();
+                size_of::<ObjTable>() as u64
+                    + if table.entries.is_null() {
+                        0
+                    } else {
+                        (u64::from(table.mask) + 1) * size_of::<MapEntry>() as u64
+                    }
+            }
+            ObjType::Tuple => {
+                let tuple = &*header.cast::<ObjTuple>();
+                ObjTuple::alloc_size(tuple.len as usize) as u64
+            }
+            ObjType::Struct => {
+                let instance = &*header.cast::<ObjStruct>();
+                ObjStruct::alloc_size(instance.field_count()) as u64
+            }
+            ObjType::Enum => {
+                let instance = &*header.cast::<ObjEnum>();
+                ObjEnum::alloc_size(instance.field_count()) as u64
+            }
+            ObjType::StructType => {
+                let descriptor = &*header.cast::<ObjStructType>();
+                size_of::<ObjStructType>() as u64
+                    + u64::from(descriptor.field_count) * size_of::<FieldDesc>() as u64
+            }
+            ObjType::EnumType => {
+                let descriptor = &*header.cast::<ObjEnumType>();
+                let mut bytes = size_of::<ObjEnumType>() as u64
+                    + u64::from(descriptor.variant_count) * size_of::<VariantDesc>() as u64;
+                if !descriptor.variants.is_null() {
+                    for index in 0..descriptor.variant_count as usize {
+                        let variant = &*descriptor.variants.add(index);
+                        bytes += u64::from(variant.field_count) * size_of::<FieldDesc>() as u64;
+                    }
+                }
+                bytes
+            }
+            ObjType::Fiber => {
+                let fiber = &*header.cast::<ObjFiber>();
+                size_of::<ObjFiber>() as u64
+                    + u64::from(fiber.stack_capacity) * size_of::<Value>() as u64
+                    + u64::from(fiber.frame_capacity) * size_of::<CallFrame>() as u64
+            }
+            ObjType::Closure => {
+                let closure = &*header.cast::<ObjClosure>();
+                size_of::<ObjClosure>() as u64
+                    + u64::from(closure.upvalue_count) * size_of::<*mut ObjUpvalue>() as u64
+            }
+            ObjType::Proto => {
+                let proto = &*header.cast::<ObjProto>();
+                size_of::<ObjProto>() as u64
+                    + u64::from(proto.code_capacity) * size_of::<Instruction>() as u64
+                    + u64::from(proto.code_capacity) * size_of::<u32>() as u64
+                    + u64::from(proto.const_capacity) * size_of::<Value>() as u64
+                    + u64::from(proto.proto_capacity) * size_of::<*mut ObjProto>() as u64
+                    + u64::from(proto.line_run_capacity) * size_of::<LineRun>() as u64
+                    + u64::from(proto.upvalue_count) * size_of::<UpvalDesc>() as u64
+            }
+            ObjType::Upvalue => size_of::<ObjUpvalue>() as u64,
+            ObjType::NativeFn => size_of::<ObjNativeFn>() as u64,
+            ObjType::BoxedI64 => size_of::<ObjBoxedI64>() as u64,
+            ObjType::TypeInfo => {
+                let info = &*header.cast::<ObjTypeInfo>();
+                size_of::<ObjTypeInfo>() as u64
+                    + u64::from(info.tuple_arity) * size_of::<*mut ObjTypeInfo>() as u64
+            }
+            ObjType::Userdata => size_of::<GcHeader>() as u64,
+        }
+    }
 }
 
 pub(super) fn mark_children(header: *mut GcHeader, gray: &mut Vec<*mut GcHeader>) {
@@ -172,12 +263,52 @@ pub(super) fn mark_children(header: *mut GcHeader, gray: &mut Vec<*mut GcHeader>
                     }
                 }
             }
-            ObjType::String
-            | ObjType::BoxedI64
-            | ObjType::Proto
-            | ObjType::NativeFn
-            | ObjType::Userdata
-            | ObjType::TypeInfo => {}
+            ObjType::Proto => {
+                let proto = &*header.cast::<ObjProto>();
+                if !proto.constants.is_null() {
+                    for index in 0..proto.const_count as usize {
+                        mark_value(*proto.constants.add(index), gray);
+                    }
+                }
+                if !proto.protos.is_null() {
+                    for index in 0..proto.proto_count as usize {
+                        let child = *proto.protos.add(index);
+                        if !child.is_null() {
+                            mark_header(child.cast::<GcHeader>(), gray);
+                        }
+                    }
+                }
+                if !proto.source_name.is_null() {
+                    mark_header(proto.source_name.cast::<GcHeader>(), gray);
+                }
+                if !proto.name.is_null() {
+                    mark_header(proto.name.cast::<GcHeader>(), gray);
+                }
+            }
+            ObjType::NativeFn => {
+                let function = &*header.cast::<ObjNativeFn>();
+                if !function.name.is_null() {
+                    mark_header(function.name.cast::<GcHeader>(), gray);
+                }
+            }
+            ObjType::TypeInfo => {
+                let info = &*header.cast::<ObjTypeInfo>();
+                if !info.struct_type.is_null() {
+                    mark_header(info.struct_type.cast::<GcHeader>(), gray);
+                }
+                if !info.enum_type.is_null() {
+                    mark_header(info.enum_type.cast::<GcHeader>(), gray);
+                }
+                if !info.tuple_elements.is_null() {
+                    for index in 0..info.tuple_arity as usize {
+                        let child = *info.tuple_elements.add(index);
+                        if !child.is_null() {
+                            mark_header(child.cast::<GcHeader>(), gray);
+                        }
+                    }
+                }
+            }
+            ObjType::String | ObjType::BoxedI64 | ObjType::Userdata => {}
         }
     }
 }

@@ -66,6 +66,8 @@ pub struct GcContext<'a> {
     pub host_roots: Vec<Value>,
     pub phase: GcPhase,
     pub pause_budget_us: u32,
+    pub work_units: u64,
+    pub work_budget: u64,
     pub(super) gray: Vec<*mut GcHeader>,
     pub(super) sweep_current: *mut GcHeader,
     pub(super) sweep_prev: *mut GcHeader,
@@ -92,6 +94,8 @@ impl<'a> GcContext<'a> {
             host_roots: Vec::new(),
             phase: GcPhase::Pause,
             pause_budget_us: 500,
+            work_units: 0,
+            work_budget: 64 * 1024,
             gray: Vec::new(),
             sweep_current: core::ptr::null_mut(),
             sweep_prev: core::ptr::null_mut(),
@@ -251,9 +255,12 @@ impl GcModule {
             context.advance_one()?;
         } else {
             let started = Instant::now();
+            let start_work = context.work_units;
             context.advance_one()?;
             while context.phase != GcPhase::Pause
                 && started.elapsed().as_micros() < u128::from(budget_us)
+                && (context.work_budget == 0
+                    || context.work_units.saturating_sub(start_work) < context.work_budget)
             {
                 context.advance_one()?;
             }

@@ -53,6 +53,19 @@ pub fn gc_step_respects_budget_and_reports_cycle_in_progress() {
         assert!(steps > 1);
         assert_eq!(context.phase, GcPhase::Pause);
         assert!(context.alloc.bytes_allocated < bytes_before);
+        assert!(context.work_units > 0);
+        assert!(context.work_budget > 0);
+
+        context.work_budget = 1;
+        let start_work = context.work_units;
+        assert_eq!(
+            module
+                .step(&mut context, &[Value::from_i48(1_000_000)])
+                .expect("work budget step"),
+            Value::TRUE
+        );
+        assert_ne!(context.phase, GcPhase::Pause);
+        assert!(context.work_units > start_work);
     }
 
     let _second_dead = array_from_values(
