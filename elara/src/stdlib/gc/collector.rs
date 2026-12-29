@@ -8,6 +8,23 @@ use super::sweep::{free_object, is_sweepable};
 use super::{GcContext, GcError, GcPhase};
 
 impl GcContext<'_> {
+    pub fn free_all_gc_objects(&mut self) {
+        self.gray.clear();
+        self.gray_again.clear();
+        self.weak_tables.clear();
+        self.sweep_current = null_mut();
+        self.sweep_prev = null_mut();
+        self.phase = GcPhase::Pause;
+        let mut current = *self.all_objects;
+        while !current.is_null() {
+            // SAFETY: `current` is a live object on the object list.
+            let next = unsafe { (*current).next };
+            *self.all_objects = next;
+            free_object(self, current);
+            current = next;
+        }
+    }
+
     pub(super) fn collect_all(&mut self) -> Result<(), GcError> {
         self.begin_cycle();
         while !self.gray.is_empty() {
