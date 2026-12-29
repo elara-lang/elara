@@ -219,20 +219,40 @@ impl Vm<'_> {
                 };
                 return self.integer_value(result);
             }
-            BinaryOp::Eq => return Ok(Value::from_bool(left.val_equal(right))),
-            BinaryOp::Ne => return Ok(Value::from_bool(!left.val_equal(right))),
-            BinaryOp::In
-            | BinaryOp::Lt
-            | BinaryOp::Le
-            | BinaryOp::Gt
-            | BinaryOp::Ge
-            | BinaryOp::And
-            | BinaryOp::Or
-            | BinaryOp::NullCoalesce => {
-                return Err(
-                    self.runtime_error(format!("Unsupported operator '{}'", binary_symbol(op)))
-                );
+            BinaryOp::Eq => return Ok(Value::from_bool(self.equal_value(left, right)?)),
+            BinaryOp::Ne => return Ok(Value::from_bool(!self.equal_value(left, right)?)),
+            BinaryOp::Lt => {
+                return Ok(Value::from_bool(self.compare_value(
+                    BinaryOp::Lt,
+                    left,
+                    right,
+                )?));
             }
+            BinaryOp::Le => {
+                return Ok(Value::from_bool(self.compare_value(
+                    BinaryOp::Le,
+                    left,
+                    right,
+                )?));
+            }
+            BinaryOp::Gt => {
+                return Ok(Value::from_bool(self.compare_value(
+                    BinaryOp::Lt,
+                    right,
+                    left,
+                )?));
+            }
+            BinaryOp::Ge => {
+                return Ok(Value::from_bool(self.compare_value(
+                    BinaryOp::Le,
+                    right,
+                    left,
+                )?));
+            }
+            BinaryOp::In => return self.in_value(left, right).map(Value::from_bool),
+            BinaryOp::And => return Ok(if left.is_truthy() { right } else { left }),
+            BinaryOp::Or => return Ok(if left.is_truthy() { left } else { right }),
+            BinaryOp::NullCoalesce => return Ok(if left.is_nil() { right } else { left }),
         }
         if let Some((callee, args)) =
             metamethods::binary_metamethod(left, right, metamethod_name(op))
@@ -343,7 +363,7 @@ impl Vm<'_> {
         if container.is_obj_type(ObjType::String) {
             if !index.is_int() {
                 return Err(self.runtime_error(format!(
-                    "Array index must be an int, got {}",
+                    "String index must be an int, got {}",
                     value_type_name(index)
                 )));
             }
@@ -380,6 +400,9 @@ impl Vm<'_> {
         }
         if container.is_obj_type(ObjType::Table) {
             return self.table_set_value(container, index, value);
+        }
+        if container.is_obj_type(ObjType::String) {
+            return Err(self.runtime_error("Cannot modify string"));
         }
         Err(self.runtime_error(format!("Attempt to index {}", value_type_name(container))))
     }
