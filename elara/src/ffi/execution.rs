@@ -326,9 +326,20 @@ impl ElaraState {
                 match candidate.kind {
                     ModuleCandidateKind::Native => {
                         if std::fs::metadata(&candidate.path).is_ok() {
-                            return Err(ModuleError::module(format!(
-                                "Native library failed to open: '{key}'"
-                            )));
+                            let frame = self.logical_module_frame(key);
+                            let pushed = frame.is_some();
+                            if let Some(frame) = frame {
+                                self.module_frames.push(frame);
+                            }
+                            let result = crate::ffi::native_so::open_library(
+                                &candidate.path,
+                                key,
+                                self as *mut ElaraState,
+                            );
+                            if pushed {
+                                self.module_frames.pop();
+                            }
+                            return result;
                         }
                     }
                     ModuleCandidateKind::Bytecode | ModuleCandidateKind::Source => {
