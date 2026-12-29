@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+pub mod array_structural;
 pub mod conversions;
 pub mod math_constants;
 pub mod math_minmax;
