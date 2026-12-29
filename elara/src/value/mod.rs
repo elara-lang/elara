@@ -9,8 +9,8 @@ pub mod table;
 pub mod table_keys;
 
 pub use array::{
-    ArrayError, array_contains, array_from_values, array_get, array_len, array_set,
-    array_write_index,
+    ArrayError, array_contains, array_freeze, array_from_values, array_get, array_is_frozen,
+    array_len, array_set, array_write_index,
 };
 pub use metamethods::{
     MetamethodError, MetamethodInvoker, binary_metamethod, close_value, lookup_metamethod,
@@ -22,8 +22,9 @@ pub use nan::{
     GcHeader, ObjBoxedI64, ObjType, Value, val_from_i64,
 };
 pub use objects::{
-    FieldDesc, MapEntry, ObjArray, ObjEnum, ObjEnumType, ObjStruct, ObjStructType, ObjTable,
-    ObjTuple, TABLE_FLAG_FROZEN, TABLE_FLAG_WEAK_K, TABLE_FLAG_WEAK_V, TypeInfo, VariantDesc,
+    ARRAY_FLAG_FROZEN, FieldDesc, MapEntry, ObjArray, ObjEnum, ObjEnumType, ObjStruct,
+    ObjStructType, ObjTable, ObjTuple, TABLE_FLAG_FROZEN, TABLE_FLAG_WEAK_K, TABLE_FLAG_WEAK_V,
+    TypeInfo, VariantDesc,
 };
 pub use operators::{
     OperatorContext, OperatorError, OperatorInvoker, binary_operator, ternary_operator,

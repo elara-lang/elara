@@ -5,7 +5,7 @@ use crate::gc::GcAllocator;
 use crate::status::ElaraStatus;
 use crate::types::value_type_name;
 
-use super::{GcHeader, ObjArray, ObjType, Value};
+use super::{ARRAY_FLAG_FROZEN, GcHeader, ObjArray, ObjType, Value};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArrayError {
@@ -97,8 +97,27 @@ pub fn array_get(array: Value, index: Value) -> Result<Value, ArrayError> {
     Ok(unsafe { *data.add(normalized as usize) })
 }
 
+pub fn array_freeze(value: Value) -> Result<Value, ArrayError> {
+    let pointer = as_array(value)?;
+    // SAFETY: The value tag was verified as ObjType::Array.
+    unsafe {
+        (*pointer).reserved |= ARRAY_FLAG_FROZEN;
+    }
+    Ok(value)
+}
+
+pub fn array_is_frozen(value: Value) -> Result<bool, ArrayError> {
+    let pointer = as_array(value)?;
+    // SAFETY: The value tag was verified as ObjType::Array.
+    Ok(unsafe { (*pointer).reserved & ARRAY_FLAG_FROZEN != 0 })
+}
+
 pub fn array_write_index(array: Value, index: Value) -> Result<i64, ArrayError> {
     let pointer = as_array(array)?;
+    // SAFETY: The value tag was verified as ObjType::Array.
+    if unsafe { (*pointer).reserved & ARRAY_FLAG_FROZEN != 0 } {
+        return Err(ArrayError::runtime("Cannot modify frozen table"));
+    }
     let index = index_value(index)?;
     // SAFETY: The value tag was verified as ObjType::Array, so it points to a
     // live ObjArray with an initialized length.

@@ -3,7 +3,7 @@ use core::mem::size_of;
 use crate::gc::GcAllocator;
 use crate::value::{ObjArray, Value, array_set};
 
-use super::{ArrayContext, ArrayError, ArrayModule};
+use super::{ArrayContext, ArrayError, ArrayModule, ensure_mutable};
 
 impl ArrayModule {
     pub fn create(
@@ -40,6 +40,7 @@ impl ArrayModule {
         Self::check_arity("push", args, 2)?;
         let array = Self::array_argument("push", args[0])?;
         let pointer = array.as_obj().cast::<ObjArray>();
+        ensure_mutable(pointer)?;
         // SAFETY: `array_argument` verified this value is a live ObjArray.
         let len = unsafe { (*pointer).len };
         array_set(
@@ -56,6 +57,7 @@ impl ArrayModule {
         Self::check_arity("pop", args, 1)?;
         let array = Self::array_argument("pop", args[0])?;
         let pointer = array.as_obj().cast::<ObjArray>();
+        ensure_mutable(pointer)?;
         // SAFETY: `array_argument` verified this value is a live ObjArray.
         let len = unsafe { (*pointer).len };
         if len == 0 {
@@ -85,8 +87,9 @@ impl ArrayModule {
     ) -> Result<Value, ArrayError> {
         Self::check_arity("insert", args, 3)?;
         let array = Self::array_argument("insert", args[0])?;
-        let index = Self::index_argument(args[1])?;
         let pointer = array.as_obj().cast::<ObjArray>();
+        ensure_mutable(pointer)?;
+        let index = Self::index_argument(args[1])?;
         // SAFETY: `array_argument` verified this value is a live ObjArray.
         let len = unsafe { (*pointer).len };
         let normalized = normalize_index(i64::from(len), index);
@@ -114,8 +117,9 @@ impl ArrayModule {
     pub fn remove(&self, args: &[Value]) -> Result<Value, ArrayError> {
         Self::check_arity("remove", args, 2)?;
         let array = Self::array_argument("remove", args[0])?;
-        let index = Self::index_argument(args[1])?;
         let pointer = array.as_obj().cast::<ObjArray>();
+        ensure_mutable(pointer)?;
+        let index = Self::index_argument(args[1])?;
         // SAFETY: `array_argument` verified this value is a live ObjArray.
         let len = unsafe { (*pointer).len };
         let normalized = normalize_index(i64::from(len), index);
@@ -188,6 +192,7 @@ impl ArrayModule {
         Self::check_arity("clear", args, 1)?;
         let array = Self::array_argument("clear", args[0])?;
         let pointer = array.as_obj().cast::<ObjArray>();
+        ensure_mutable(pointer)?;
         // SAFETY: `array_argument` verified this value is a live ObjArray.
         unsafe {
             let array = &mut *pointer;

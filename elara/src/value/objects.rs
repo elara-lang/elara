@@ -9,6 +9,7 @@ use super::string::ObjString;
 pub const TABLE_FLAG_FROZEN: u32 = 1 << 0;
 pub const TABLE_FLAG_WEAK_K: u32 = 1 << 1;
 pub const TABLE_FLAG_WEAK_V: u32 = 1 << 2;
+pub const ARRAY_FLAG_FROZEN: u32 = 1 << 0;
 
 unsafe fn link_object(header: *mut GcHeader, all_objects: &mut *mut GcHeader) {
     // SAFETY: `header` points to a freshly allocated, initialized object and
