@@ -16,7 +16,7 @@ pub mod verify;
 
 pub use debug::{
     DebugEvent, DebugState, ELARA_HOOK_CALL, ELARA_HOOK_COUNT, ELARA_HOOK_LINE, ELARA_HOOK_RET,
-    FnCounter, FrameInfo, HookFn,
+    FnCounter, FrameInfo, HookFn, format_dap_stack_trace,
 };
 pub use error::{
     ELARA_MAX_TRACE_FRAMES, ErrorFrame, ErrorState, RaisedError, TraceEntry, is_catchable_status,

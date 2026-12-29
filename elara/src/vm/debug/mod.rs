@@ -1,8 +1,10 @@
 use core::ffi::c_void;
 use core::ptr::null_mut;
+use std::fmt::Write;
 
 use crate::compiler::ObjProto;
-use crate::value::{ObjString, Value};
+use crate::types::runtime::{value_enum_name, value_struct_name, value_type_name};
+use crate::value::{ObjString, ObjType, Value};
 
 use super::runtime::Vm;
 
@@ -131,6 +133,26 @@ impl DebugState {
     #[must_use]
     pub const fn hooks_enabled(&self) -> bool {
         self.hook_mask != 0
+    }
+
+    pub fn set_profiler(&mut self, enabled: bool) {
+        self.profiler_enabled = enabled;
+        if enabled {
+            self.fn_counters.reserve(32);
+        }
+    }
+
+    fn counter_mut(&mut self, proto: *mut ObjProto) -> &mut FnCounter {
+        if let Some(index) = self.fn_counters.iter().position(|c| c.proto == proto) {
+            return &mut self.fn_counters[index];
+        }
+        self.fn_counters.push(FnCounter {
+            proto,
+            calls: 0,
+            inclusive_instructions: 0,
+            self_instructions: 0,
+        });
+        self.fn_counters.last_mut().expect("fn counter")
     }
 }
 
@@ -416,6 +438,55 @@ impl<'a> Vm<'a> {
         self.debug_set_local(depth, reg_idx, value)
     }
 
+    pub fn set_profiler(&mut self, enabled: bool) {
+        self.debug.set_profiler(enabled);
+    }
+
+    pub fn elara_set_profiler(&mut self, enabled: bool) {
+        self.set_profiler(enabled);
+    }
+
+    pub(super) fn profile_call(&mut self, proto: *mut ObjProto) {
+        if !self.debug.profiler_enabled || proto.is_null() {
+            return;
+        }
+        self.debug.counter_mut(proto).calls = self.debug.counter_mut(proto).calls.saturating_add(1);
+    }
+
+    pub(super) fn profile_instruction(&mut self, opcode: u8) {
+        if !self.debug.profiler_enabled {
+            return;
+        }
+        let slot = usize::from(opcode);
+        if let Some(count) = self.debug.opcode_counts.get_mut(slot) {
+            *count = count.saturating_add(1);
+        }
+        let frame_count = self.frames.len();
+        for index in 0..frame_count {
+            let closure = self.frames[index].closure;
+            if closure.is_null() {
+                continue;
+            }
+            // SAFETY: Active frames own a live closure and prototype.
+            let proto = unsafe { (*closure).proto };
+            if proto.is_null() {
+                continue;
+            }
+            let counter = self.debug.counter_mut(proto);
+            counter.inclusive_instructions = counter.inclusive_instructions.saturating_add(1);
+        }
+        if let Some(frame) = self.frames.last()
+            && !frame.closure.is_null()
+        {
+            // SAFETY: The frame owns a live closure and prototype.
+            let proto = unsafe { (*frame.closure).proto };
+            if !proto.is_null() {
+                let counter = self.debug.counter_mut(proto);
+                counter.self_instructions = counter.self_instructions.saturating_add(1);
+            }
+        }
+    }
+
     pub(super) fn fire_count_hook(&mut self, proto: *mut ObjProto, line: u32, pc: usize) {
         if self.debug.hook_mask & ELARA_HOOK_COUNT == 0 || self.debug.in_hook {
             return;
@@ -467,4 +538,165 @@ impl<'a> Vm<'a> {
             0,
         );
     }
+}
+
+fn proto_string_value(proto: *mut ObjProto) -> String {
+    if proto.is_null() {
+        return String::new();
+    }
+    // SAFETY: `proto` is a live ObjProto.
+    let source = unsafe { (*proto).source_name };
+    if source.is_null() {
+        return String::new();
+    }
+    // SAFETY: `source` is a live ObjString.
+    unsafe { String::from_utf8_lossy((*source).as_bytes()).into_owned() }
+}
+
+fn proto_name_string(proto: *mut ObjProto) -> String {
+    if proto.is_null() {
+        return "<anonymous>".to_string();
+    }
+    // SAFETY: `proto` is a live ObjProto.
+    let name = unsafe { (*proto).name };
+    if name.is_null() {
+        return "<anonymous>".to_string();
+    }
+    // SAFETY: `name` is a live ObjString.
+    let bytes = unsafe { (*name).as_bytes() };
+    if bytes.is_empty() {
+        "<anonymous>".to_string()
+    } else {
+        String::from_utf8_lossy(bytes).into_owned()
+    }
+}
+
+fn json_escape(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len() + 2);
+    escaped.push('"');
+    for byte in text.chars() {
+        match byte {
+            '"' => escaped.push_str("\\\""),
+            '\\' => escaped.push_str("\\\\"),
+            ch if (ch as u32) < 0x20 => {
+                let _ = write!(escaped, "\\u{:04x}", ch as u32);
+            }
+            ch => escaped.push(ch),
+        }
+    }
+    escaped.push('"');
+    escaped
+}
+
+fn value_tostring(value: Value) -> String {
+    if value.is_nil() {
+        return "nil".to_string();
+    }
+    if value.is_bool() {
+        return if value.as_bool() { "true" } else { "false" }.to_string();
+    }
+    if let Some(integer) = value.to_i64() {
+        return integer.to_string();
+    }
+    if value.is_float() {
+        let float = value.as_f64();
+        return if float.is_nan() {
+            "nan".to_string()
+        } else if float == f64::INFINITY {
+            "inf".to_string()
+        } else if float == f64::NEG_INFINITY {
+            "-inf".to_string()
+        } else {
+            float.to_string()
+        };
+    }
+    if value.is_obj_type(ObjType::String) {
+        // SAFETY: The value tag was verified as ObjType::String.
+        let bytes = unsafe { (*value.as_obj().cast::<ObjString>()).as_bytes() };
+        return String::from_utf8_lossy(bytes).into_owned();
+    }
+    if value.is_lightud() || value.is_obj_type(ObjType::Userdata) {
+        return "<userdata>".to_string();
+    }
+    match value.obj_type() {
+        Some(ObjType::Tuple) => "<tuple>".to_string(),
+        Some(ObjType::Array) => "<array>".to_string(),
+        Some(ObjType::Table) => "<table>".to_string(),
+        Some(ObjType::Closure | ObjType::NativeFn) => "<function>".to_string(),
+        Some(ObjType::Fiber) => "<fiber>".to_string(),
+        Some(ObjType::Struct) => match value_struct_name(value) {
+            Some(name) => format!("<struct {name}>"),
+            None => "<struct>".to_string(),
+        },
+        Some(ObjType::Enum) => match value_enum_name(value) {
+            Some(name) => format!("<enum {name}>"),
+            None => "<enum>".to_string(),
+        },
+        _ => "<userdata>".to_string(),
+    }
+}
+
+#[must_use]
+pub fn format_dap_stack_trace(vm: &Vm<'_>) -> String {
+    let depth = vm.frames.len();
+    let mut output = String::from("{\"stackFrames\":[");
+    for index in 0..depth {
+        let frame_depth = index as u32;
+        let Some(frame) = vm.debug_frame_at(frame_depth) else {
+            continue;
+        };
+        if index > 0 {
+            output.push(',');
+        }
+        let proto = if frame.closure.is_null() {
+            null_mut()
+        } else {
+            // SAFETY: The frame owns a live closure.
+            unsafe { (*frame.closure).proto }
+        };
+        let line = if proto.is_null() {
+            0
+        } else {
+            // SAFETY: `proto` is a live ObjProto.
+            unsafe { (*proto).get_line(frame.pc as u32) }
+        };
+        let name = json_escape(&proto_name_string(proto));
+        let source = json_escape(&proto_string_value(proto));
+        let _ = write!(
+            output,
+            "{{\"id\":{frame_depth},\"name\":{name},\"source\":{{\"name\":{source},\"path\":{source}}},\"line\":{line},\"column\":0,\"pc\":{}}}",
+            frame.pc
+        );
+    }
+    output.push_str("],\"scopes\":[");
+    for index in 0..depth {
+        let frame_depth = index as u32;
+        if index > 0 {
+            output.push(',');
+        }
+        let locals_count = vm
+            .debug_get_frame(frame_depth)
+            .map(|info| info.num_locals)
+            .unwrap_or(0);
+        output.push_str("{\"frameId\":");
+        let _ = write!(output, "{frame_depth}");
+        output.push_str(",\"locals\":[");
+        for register in 0..locals_count {
+            if register > 0 {
+                output.push(',');
+            }
+            let value = vm
+                .debug_get_local(frame_depth, register)
+                .unwrap_or(Value::NIL);
+            let rendered = json_escape(&value_tostring(value));
+            let ty = json_escape(&value_type_name(value));
+            let _ = write!(
+                output,
+                "{{\"name\":\"R{register}\",\"value\":{rendered},\"type\":{ty}}}"
+            );
+        }
+        output.push_str("]}");
+    }
+    output.push_str("]}");
+    output
 }
