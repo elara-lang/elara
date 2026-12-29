@@ -106,6 +106,7 @@ impl ModuleLoader for FfiCompileLoader {
             let mut out_bytes: *const u8 = core::ptr::null();
             let mut out_len = 0usize;
             let mut out_is_bytecode = false;
+            state.clear_host_callback_error();
             // SAFETY: The callback and key pointer are valid for this call.
             let status = unsafe {
                 callback(
@@ -139,16 +140,13 @@ impl ModuleLoader for FfiCompileLoader {
                     }));
                 }
             } else {
-                let message = state.last_error_message();
-                let message = if message.is_empty() {
+                let message = state.take_host_callback_error_message().unwrap_or_else(|| {
                     if status == ElaraStatus::ErrModule {
                         format!("Module not found: '{key}'")
                     } else {
                         "Module loading failed".to_string()
                     }
-                } else {
-                    message
-                };
+                });
                 return Err(loader_error(status, message));
             }
         }

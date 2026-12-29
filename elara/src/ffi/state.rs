@@ -733,6 +733,42 @@ impl ElaraState {
         String::from_utf8_lossy(bytes).into_owned()
     }
 
+    pub fn clear_host_callback_error(&mut self) {
+        self.pending_error = None;
+        self.last_message.clear();
+        self.last_message.push(0);
+        if !self.active_context.is_null() {
+            // SAFETY: The active context remains live for the enclosing native call.
+            unsafe {
+                (*self.active_context).error_payload = None;
+            }
+        }
+    }
+
+    pub fn take_host_callback_error_message(&mut self) -> Option<String> {
+        let mut payload = self.pending_error.take();
+        if payload.is_none() && !self.active_context.is_null() {
+            // SAFETY: The active context remains live for the enclosing native call.
+            payload = unsafe { (*self.active_context).error_payload.take() };
+        }
+        if let Some(value) = payload
+            && value.is_obj_type(ObjType::String)
+        {
+            // SAFETY: The value tag was verified as ObjType::String.
+            let bytes = unsafe { (*value.as_obj().cast::<ObjString>()).as_bytes() };
+            let text = String::from_utf8_lossy(bytes).into_owned();
+            if !text.is_empty() {
+                return Some(text);
+            }
+        }
+        let message = self.last_error_message();
+        if message.is_empty() {
+            None
+        } else {
+            Some(message)
+        }
+    }
+
     #[must_use]
     pub fn userdata_type_name(&self, payload: *mut u8) -> *const c_char {
         self.userdatas
