@@ -11,6 +11,8 @@ mod callable;
 mod closure;
 mod codegen;
 mod codegen_expr;
+mod codegen_match;
+mod codegen_module;
 mod defer;
 mod destructure;
 mod error;
@@ -48,6 +50,8 @@ pub use codegen::{emit_control_flow_function, emit_control_flow_module};
 pub use codegen_expr::{
     emit_call_sequence, emit_expr_sequence, emit_function_sequences, emit_pcall_sequence,
 };
+pub use codegen_match::emit_match_sequence;
+pub use codegen_module::emit_module_sequence;
 pub use defer::{DeferEntry, DeferFailure, DeferInvoker, DeferRuntime, DeferStack};
 pub use destructure::{
     MatchAllocator, PatternBindError, bind_declaration, bind_destructuring,
@@ -531,6 +535,29 @@ impl Compiler {
         Ok(register)
     }
 
+    pub(super) fn allocate_local(&mut self, span: Span) -> Result<u8, CompileError> {
+        let owner = match self.current_function {
+            Some(index) => ScopeOwner::Function(index),
+            None => ScopeOwner::Module,
+        };
+        let active = self
+            .scopes
+            .iter()
+            .filter(|scope| scope.owner == owner)
+            .map(|scope| {
+                scope
+                    .bindings
+                    .values()
+                    .filter(|symbol| symbol.register.is_some())
+                    .count()
+            })
+            .sum::<usize>();
+        if active >= ELARA_MAX_LOCALS {
+            return Err(CompileError::syntax("Too many locals (max 200)", span));
+        }
+        self.allocate_register(span)
+    }
+
     pub(super) fn record_binding(&mut self, binding: CompiledBinding) {
         if let Some(index) = self.current_function {
             self.functions[index].bindings.push(binding);
@@ -674,7 +701,7 @@ impl Compiler {
                     param.span,
                 ));
             }
-            let register = self.allocate_register(param.span)?;
+            let register = self.allocate_local(param.span)?;
             self.insert_symbol_current(
                 param.name.clone(),
                 Symbol {
@@ -713,7 +740,7 @@ impl Compiler {
                     ));
                 }
             }
-            let register = self.allocate_register(variadic.span)?;
+            let register = self.allocate_local(variadic.span)?;
             self.insert_symbol_current(
                 variadic.name.clone(),
                 Symbol {

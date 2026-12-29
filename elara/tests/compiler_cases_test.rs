@@ -2,6 +2,16 @@ mod common;
 mod compiler_cases;
 
 #[test]
+fn compiler_reports_register_local_upvalue_constant_and_type_errors() {
+    compiler_cases::limits::compiler_reports_register_local_upvalue_constant_and_type_errors();
+}
+
+#[test]
+fn compiler_encodes_module_prologue_imports_exports_and_epilogue() {
+    compiler_cases::module_codegen::compiler_encodes_module_prologue_imports_exports_and_epilogue();
+}
+
+#[test]
 fn compiler_emits_struct_enum_tuple_array_table_and_method_sequences() {
     compiler_cases::aggregates::compiler_emits_struct_enum_tuple_array_table_and_method_sequences();
 }

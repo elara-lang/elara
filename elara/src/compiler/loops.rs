@@ -181,7 +181,7 @@ impl Compiler {
                     span,
                 ));
             }
-            let register = self.allocate_register(span)?;
+            let register = self.allocate_local(span)?;
             self.insert_symbol_current(
                 name.clone(),
                 Symbol {
@@ -224,7 +224,7 @@ impl Compiler {
                 pattern.span,
             ));
         }
-        let register = self.allocate_register(pattern.span)?;
+        let register = self.allocate_local(pattern.span)?;
         self.insert_symbol_current(
             name.clone(),
             Symbol {

@@ -167,7 +167,7 @@ impl Compiler {
         for (name, span) in names {
             let (register, value) = match var.kind {
                 BindingKind::Const => (None, const_value.clone()),
-                BindingKind::Let | BindingKind::Var => (Some(self.allocate_register(span)?), None),
+                BindingKind::Let | BindingKind::Var => (Some(self.allocate_local(span)?), None),
             };
             let annotation = pattern_annotations.get(&name).cloned().or_else(|| {
                 if simple_ident {
@@ -379,7 +379,7 @@ impl Compiler {
                     span,
                 ));
             }
-            let register = self.allocate_register(span)?;
+            let register = self.allocate_local(span)?;
             let annotation = pattern_annotations.get(&name).cloned();
             self.insert_symbol_current(
                 name.clone(),
