@@ -9,7 +9,7 @@ pub use runtime::{
 };
 
 use crate::compiler::{Instruction, ObjProto};
-use crate::gc::GcAllocator;
+use crate::gc::{GcAllocator, gc_barrier_forward};
 use crate::status::ElaraStatus;
 use crate::value::{GcHeader, ObjType, Value};
 
@@ -473,7 +473,7 @@ impl ObjFiber {
             let upval = self.open_upvalues;
             // SAFETY: `upval` is the live head of the sorted open list, and its
             // `location` points into this fiber's live stack slot.
-            unsafe {
+            let value = unsafe {
                 let upvalue = &mut *upval;
                 self.open_upvalues = upvalue.next_open;
                 let value = *upvalue.location;
@@ -481,6 +481,11 @@ impl ObjFiber {
                 upvalue.location = &raw mut upvalue.closed;
                 upvalue.next_open = core::ptr::null_mut();
                 upvalue.stack_idx = ObjUpvalue::CLOSED_STACK_IDX;
+                value
+            };
+            // SAFETY: `upval` is a live closed upvalue.
+            unsafe {
+                gc_barrier_forward(upval.cast::<GcHeader>(), value);
             }
         }
     }

@@ -3,7 +3,7 @@ use core::ptr::{NonNull, null_mut};
 use std::collections::BTreeMap;
 
 use crate::compiler::{IterableIterator, ObjProto};
-use crate::gc::GcAllocator;
+use crate::gc::{GcAllocator, gc_barrier_forward};
 use crate::status::ElaraStatus;
 use crate::value::{
     GcHeader, InternPool, ObjBoxedI64, ObjString, ObjTuple, ObjType, Value, array_from_values,
@@ -369,13 +369,22 @@ impl<'a> Vm<'a> {
             if open.frame_id == frame_id && open.register >= min_register {
                 let upvalue = self.open_upvalues.remove(index).upvalue;
                 // SAFETY: `upvalue` is a live open ObjUpvalue in the list.
-                unsafe {
+                let closed_value = unsafe {
                     let upvalue = &mut *upvalue;
                     if upvalue.stack_idx != ObjUpvalue::CLOSED_STACK_IDX {
                         upvalue.closed = *upvalue.location;
                         upvalue.location = &raw mut upvalue.closed;
                         upvalue.stack_idx = ObjUpvalue::CLOSED_STACK_IDX;
                         upvalue.next_open = null_mut();
+                        Some(upvalue.closed)
+                    } else {
+                        None
+                    }
+                };
+                if let Some(value) = closed_value {
+                    // SAFETY: `upvalue` is a live closed cell.
+                    unsafe {
+                        gc_barrier_forward(upvalue.cast::<GcHeader>(), value);
                     }
                 }
             } else {

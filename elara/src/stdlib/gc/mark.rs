@@ -3,7 +3,7 @@ use crate::value::{
     GcHeader, ObjArray, ObjEnum, ObjEnumType, ObjStruct, ObjStructType, ObjTable, ObjTuple,
     ObjType, Value,
 };
-use crate::vm::{ObjFiber, ObjUpvalue};
+use crate::vm::{ObjClosure, ObjFiber, ObjUpvalue};
 
 pub(super) fn mark_value(value: Value, gray: &mut Vec<*mut GcHeader>) {
     if value.is_obj() {
@@ -131,8 +131,10 @@ pub(super) fn mark_children(header: *mut GcHeader, gray: &mut Vec<*mut GcHeader>
                         mark_value(*fiber.stack.add(index), gray);
                     }
                 }
-                if !fiber.open_upvalues.is_null() {
-                    mark_header(fiber.open_upvalues.cast::<GcHeader>(), gray);
+                let mut open = fiber.open_upvalues;
+                while !open.is_null() {
+                    mark_header(open.cast::<GcHeader>(), gray);
+                    open = (*open).next_open;
                 }
                 if !fiber.caller.is_null() {
                     mark_header(fiber.caller.cast::<GcHeader>(), gray);
@@ -141,17 +143,28 @@ pub(super) fn mark_children(header: *mut GcHeader, gray: &mut Vec<*mut GcHeader>
             }
             ObjType::Upvalue => {
                 let upvalue = &*header.cast::<ObjUpvalue>();
-                mark_value(upvalue.closed, gray);
-                if !upvalue.location.is_null() {
+                if upvalue.stack_idx == ObjUpvalue::CLOSED_STACK_IDX {
+                    mark_value(upvalue.closed, gray);
+                } else if !upvalue.location.is_null() {
                     mark_value(*upvalue.location, gray);
                 }
-                if !upvalue.next_open.is_null() {
-                    mark_header(upvalue.next_open.cast::<GcHeader>(), gray);
+            }
+            ObjType::Closure => {
+                let closure = &*header.cast::<ObjClosure>();
+                if !closure.proto.is_null() {
+                    mark_header(closure.proto.cast::<GcHeader>(), gray);
+                }
+                if !closure.upvalues.is_null() {
+                    for index in 0..closure.upvalue_count as usize {
+                        let cell = *closure.upvalues.add(index);
+                        if !cell.is_null() {
+                            mark_header(cell.cast::<GcHeader>(), gray);
+                        }
+                    }
                 }
             }
             ObjType::String
             | ObjType::BoxedI64
-            | ObjType::Closure
             | ObjType::Proto
             | ObjType::NativeFn
             | ObjType::Userdata
