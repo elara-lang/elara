@@ -691,6 +691,15 @@ impl Compiler {
         self.current_function_scope = Some(self.scopes.len() - 1);
         if let Some(method_type) = method_type {
             self.current_method = Some(method_type.to_string());
+            self.insert_symbol_current(
+                "self".to_string(),
+                Symbol {
+                    kind: SymbolKind::Let,
+                    register: Some(0),
+                    const_value: None,
+                    annotation: None,
+                },
+            );
         }
         self.next_register = u8::from(method_type.is_some());
         self.register_high_water = self.next_register.max(1);
