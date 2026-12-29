@@ -17,6 +17,11 @@ fn array_sort_is_stable_supports_comparators_and_returns_receiver() {
 }
 
 #[test]
+fn bit_functions_operate_on_full_64_bits_with_boxed_results() {
+    stdlib_cases::bit_ops::bit_functions_operate_on_full_64_bits_with_boxed_results();
+}
+
+#[test]
 fn math_constants_match_defined_values_and_types() {
     stdlib_cases::math_constants::math_constants_match_defined_values_and_types();
 }
