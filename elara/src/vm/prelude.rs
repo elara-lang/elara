@@ -1,14 +1,19 @@
+use core::mem::size_of;
+use core::ptr::NonNull;
 use std::io::Write;
 
 use crate::gc::GcAllocator;
 use crate::status::ElaraStatus;
 use crate::types::runtime::{value_enum_name, value_struct_name};
 use crate::value::{
-    GcHeader, InternPool, MetamethodError, ObjString, ObjType, Value, tostring_metamethod,
+    GcHeader, InternPool, MetamethodError, ObjBoxedI64, ObjString, ObjType, Value,
+    tostring_metamethod, val_from_i64,
 };
 
 use super::error::RaisedError;
 use super::module::ELARA_CAP_STDIO;
+
+mod conversions;
 
 pub struct PreludeContext<'a> {
     pub alloc: &'a mut GcAllocator,
@@ -190,7 +195,7 @@ impl PreludeRuntime {
     }
 }
 
-fn canonical_type_name(value: Value) -> String {
+pub(super) fn canonical_type_name(value: Value) -> String {
     if value.is_nil() {
         return "nil".to_string();
     }
@@ -224,8 +229,30 @@ fn canonical_type_name(value: Value) -> String {
     }
 }
 
-fn arity_error(message: &str) -> RaisedError {
+pub(super) fn arity_error(message: &str) -> RaisedError {
     RaisedError::runtime(message, Value::NIL)
+}
+
+fn oom_error() -> RaisedError {
+    RaisedError::at(ElaraStatus::ErrOom, "Out of memory", Value::NIL)
+}
+
+fn allocate_boxed_i64(
+    alloc: &mut GcAllocator,
+    all_objects: &mut *mut GcHeader,
+    gc_color: u8,
+    value: i64,
+) -> Option<NonNull<GcHeader>> {
+    let raw = alloc.alloc_bytes(size_of::<ObjBoxedI64>())?;
+    let pointer = raw.as_ptr().cast::<ObjBoxedI64>();
+    // SAFETY: `raw` is an aligned allocation of `size_of::<ObjBoxedI64>()`
+    // bytes; linking it prepends a freshly initialized object to `all_objects`.
+    unsafe {
+        pointer.write(ObjBoxedI64::new(value, gc_color));
+        (*pointer).header.next = *all_objects;
+        *all_objects = pointer.cast::<GcHeader>();
+        Some(NonNull::new_unchecked(pointer.cast::<GcHeader>()))
+    }
 }
 
 impl<'a> PreludeContext<'a> {
@@ -236,12 +263,18 @@ impl<'a> PreludeContext<'a> {
             self.pool
                 .intern_always(alloc, all_objects, self.gc_color, text.as_bytes())
         else {
-            return Err(RaisedError::at(
-                ElaraStatus::ErrOom,
-                "Out of memory",
-                Value::NIL,
-            ));
+            return Err(oom_error());
         };
         Ok(Value::from_obj(string.cast::<GcHeader>(), ObjType::String))
+    }
+
+    pub(super) fn int_value(&mut self, value: i64) -> Result<Value, RaisedError> {
+        let alloc = &mut *self.alloc;
+        let all_objects = &mut *self.all_objects;
+        let gc_color = self.gc_color;
+        val_from_i64(value, || {
+            allocate_boxed_i64(alloc, all_objects, gc_color, value)
+        })
+        .ok_or_else(oom_error)
     }
 }

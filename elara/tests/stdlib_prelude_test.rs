@@ -2,6 +2,11 @@ mod common;
 mod stdlib_cases;
 
 #[test]
+fn int_and_float_conversions_are_strict_and_report_exact_messages() {
+    stdlib_cases::conversions::int_and_float_conversions_are_strict_and_report_exact_messages();
+}
+
+#[test]
 fn prelude_bindings_are_auto_available_shadowable_and_print_respects_capability() {
     stdlib_cases::prelude::prelude_bindings_are_auto_available_shadowable_and_print_respects_capability();
 }
