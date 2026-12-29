@@ -1,14 +1,37 @@
-use core::ffi::c_void;
-use core::ptr::null_mut;
+use core::ffi::{c_char, c_void};
+use core::mem::size_of;
+use core::ptr::{NonNull, null_mut};
+use std::ffi::CString;
 
 use crate::gc::{ElaraAllocFn, GcAllocator};
 use crate::status::ElaraStatus;
 use crate::stdlib::gc::GcContext;
-use crate::value::{GcHeader, InternPool, Value};
+use crate::value::{
+    GcHeader, InternPool, MetamethodError, ObjArray, ObjBoxedI64, ObjTable, ObjType, Value,
+    tostring_metamethod, val_from_i64,
+};
 use crate::vm::{
     DebugState, ELARA_CAP_SAFE_DEFAULT, ELARA_CAP_STDIO, ELARA_CAP_SYS_ENV, ErrorState,
-    FiberStatus, ObjFiber,
+    FiberStatus, ObjFiber, PreludeContext, PreludeRuntime, RaisedError, Vm,
 };
+
+fn allocate_boxed_i64(
+    alloc: &mut GcAllocator,
+    all_objects: &mut *mut GcHeader,
+    gc_color: u8,
+    value: i64,
+) -> Option<NonNull<GcHeader>> {
+    let raw = alloc.alloc_bytes(size_of::<ObjBoxedI64>())?;
+    let pointer = raw.as_ptr().cast::<ObjBoxedI64>();
+    // SAFETY: `raw` is an aligned allocation of `size_of::<ObjBoxedI64>()` bytes;
+    // linking it prepends a freshly initialized object to `all_objects`.
+    unsafe {
+        pointer.write(ObjBoxedI64::new(value, gc_color));
+        (*pointer).header.next = *all_objects;
+        *all_objects = pointer.cast::<GcHeader>();
+        Some(NonNull::new_unchecked(pointer.cast::<GcHeader>()))
+    }
+}
 
 pub const ELARA_DEFAULT_PAUSE_BUDGET_US: u32 = 500;
 pub const ELARA_DEFAULT_HASH_SEED: u64 = 0x9E37_79B9_7F4A_7C15;
@@ -55,6 +78,7 @@ pub struct ElaraState {
     pub args: Vec<String>,
     pub module_search_dirs: Vec<String>,
     pub module_anchor: Option<String>,
+    pub type_names: Vec<CString>,
 }
 
 impl ElaraState {
@@ -63,6 +87,107 @@ impl ElaraState {
         self.last_message.clear();
         self.last_message.extend_from_slice(message.as_bytes());
         self.last_message.push(0);
+    }
+
+    pub fn set_oom(&mut self) {
+        self.set_last_error(ElaraStatus::ErrOom, "Out of memory");
+    }
+
+    pub fn new_string_value(&mut self, bytes: &[u8]) -> Value {
+        let alloc = &mut self.alloc;
+        let all_objects = &mut self.all_objects;
+        let Some(string) = self
+            .pool
+            .new_string(alloc, all_objects, self.gc_color, bytes)
+        else {
+            self.set_oom();
+            return Value::NIL;
+        };
+        Value::from_obj(string.cast::<GcHeader>(), ObjType::String)
+    }
+
+    pub fn new_int_value(&mut self, value: i64) -> Value {
+        let alloc = &mut self.alloc;
+        let all_objects = &mut self.all_objects;
+        let gc_color = self.gc_color;
+        let Some(result) = val_from_i64(value, || {
+            allocate_boxed_i64(alloc, all_objects, gc_color, value)
+        }) else {
+            self.set_oom();
+            return Value::NIL;
+        };
+        result
+    }
+
+    pub fn new_array_value(&mut self, capacity_hint: u32) -> Value {
+        let Some(array) = ObjArray::new(
+            &mut self.alloc,
+            &mut self.all_objects,
+            self.gc_color,
+            capacity_hint as usize,
+        ) else {
+            self.set_oom();
+            return Value::NIL;
+        };
+        Value::from_obj(array.cast::<GcHeader>(), ObjType::Array)
+    }
+
+    pub fn new_table_value(&mut self) -> Value {
+        let Some(table) = ObjTable::new(&mut self.alloc, &mut self.all_objects, self.gc_color)
+        else {
+            self.set_oom();
+            return Value::NIL;
+        };
+        Value::from_obj(table.cast::<GcHeader>(), ObjType::Table)
+    }
+
+    pub fn cache_type_name(&mut self, name: &str) -> *const c_char {
+        if let Some(existing) = self
+            .type_names
+            .iter()
+            .find(|entry| entry.as_bytes() == name.as_bytes())
+        {
+            return existing.as_ptr();
+        }
+        let name = CString::new(name).unwrap_or_default();
+        if name.as_bytes().is_empty() {
+            return c"".as_ptr();
+        }
+        let pointer = name.as_ptr();
+        self.type_names.push(name);
+        pointer
+    }
+
+    pub fn format_value(&mut self, value: Value) -> Result<Value, RaisedError> {
+        let metamethod = {
+            let mut bridge = |callee: Value, args: &[Value]| -> Result<Value, MetamethodError> {
+                let mut vm = Vm::new(
+                    &mut self.alloc,
+                    &mut self.all_objects,
+                    &mut self.pool,
+                    self.gc_color,
+                );
+                vm.gas_limit = self.gas_limit;
+                vm.gas_remaining = self.gas_remaining;
+                vm.execute(callee, args).map_err(|error| MetamethodError {
+                    status: error.status,
+                    message: error.message,
+                })
+            };
+            tostring_metamethod(value, &mut bridge)
+        };
+        match metamethod {
+            Ok(Some(rendered)) => return Ok(rendered),
+            Ok(None) => {}
+            Err(error) => return Err(RaisedError::at(error.status, error.message, Value::NIL)),
+        }
+        let mut context = PreludeContext::new(
+            &mut self.alloc,
+            &mut self.all_objects,
+            &mut self.pool,
+            self.gc_color,
+        );
+        PreludeRuntime::new().format_basic(&mut context, value)
     }
 
     #[must_use]
@@ -133,6 +258,7 @@ pub fn open_with_config_value(config: ElaraConfig) -> *mut ElaraState {
         args: Vec::new(),
         module_search_dirs: Vec::new(),
         module_anchor: None,
+        type_names: Vec::new(),
     });
     Box::into_raw(state)
 }

@@ -16,6 +16,7 @@ use super::module::ELARA_CAP_STDIO;
 mod conversions;
 mod registry;
 
+pub(crate) use conversions::{parse_float_text, parse_int_text};
 pub use registry::{
     PRELUDE_ENTRIES, PRELUDE_NAMES, PreludeBinding, PreludeEntry, PreludeEntryKind, PreludeRegistry,
 };
@@ -149,6 +150,14 @@ impl PreludeRuntime {
                 return Err(RaisedError::at(error.status, error.message, Value::NIL));
             }
         }
+        self.format_basic(context, value)
+    }
+
+    pub(crate) fn format_basic(
+        &self,
+        context: &mut PreludeContext<'_>,
+        value: Value,
+    ) -> Result<Value, RaisedError> {
         if value.is_nil() {
             return context.string_value("nil");
         }
@@ -200,7 +209,7 @@ impl PreludeRuntime {
     }
 }
 
-pub(super) fn canonical_type_name(value: Value) -> String {
+pub(crate) fn canonical_type_name(value: Value) -> String {
     if value.is_nil() {
         return "nil".to_string();
     }
