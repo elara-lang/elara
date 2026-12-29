@@ -357,6 +357,7 @@ impl<'a> Vm<'a> {
                     frame.line = line;
                 }
                 self.fire_line_hook(proto, line, pc);
+                self.fire_count_hook(proto, line, pc);
             }
             // SAFETY: `pc < code_count` and `code` owns that many instructions.
             let instruction = unsafe { *code.add(pc) };
