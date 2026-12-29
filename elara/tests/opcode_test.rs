@@ -1,6 +1,11 @@
 mod opcode_cases;
 
 #[test]
+fn disassembler_prints_all_68_opcodes_with_operands() {
+    opcode_cases::disasm::disassembler_prints_all_68_opcodes_with_operands();
+}
+
+#[test]
 fn instruction_encoding_decoding_round_trips_all_four_formats_and_boundaries() {
     opcode_cases::formats::instruction_encoding_decoding_round_trips_all_four_formats_and_boundaries();
 }
