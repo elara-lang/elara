@@ -41,3 +41,13 @@ fn string_slice_find_byte_char_handle_negative_indexes_and_bounds() {
 fn string_replace_split_rep_trim_case_and_prefix_suffix_follow_defined_edges() {
     stdlib_cases::string_split_rep::string_replace_split_rep_trim_case_and_prefix_suffix_follow_defined_edges();
 }
+
+#[test]
+fn string_utf8_helpers_validate_and_count_scalar_values() {
+    stdlib_cases::string_utf8::string_utf8_helpers_validate_and_count_scalar_values();
+}
+
+#[test]
+fn string_functions_report_exact_type_and_arity_errors() {
+    stdlib_cases::string_errors::string_functions_report_exact_type_and_arity_errors();
+}
