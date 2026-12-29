@@ -39,15 +39,7 @@ pub fn emit_module_sequence(
                 let source = match module_register {
                     Some(register) => register,
                     None => {
-                        let register = import
-                            .bindings
-                            .iter()
-                            .find_map(|candidate| {
-                                (candidate.kind != CompiledImportBindingKind::Type)
-                                    .then_some(candidate.register)
-                                    .flatten()
-                            })
-                            .unwrap_or(0);
+                        let register = 253u8;
                         builder.emit(
                             Instruction::make_abx(OP_IMPORT, register, key),
                             import.span.line,
@@ -74,7 +66,7 @@ pub fn emit_module_sequence(
         }
     }
 
-    emit_module_program(compiled, &mut builder, context)?;
+    let function_registers = emit_module_program(compiled, &mut builder, context)?;
 
     for export in compiled.runtime_exports() {
         let name_key = string_constant(&mut builder, context, &export.name, export.span)?;
@@ -119,37 +111,42 @@ pub fn emit_module_sequence(
                 );
             }
             CompiledExportKind::Function => {
-                if let Some(function) = compiled.function(&export.name) {
-                    let child = emit_control_flow_function(compiled, function, context)?;
-                    let child_index = builder.add_child_proto(
-                        child,
-                        Span {
-                            start: 0,
-                            end: 0,
-                            line: 1,
-                            column: 1,
-                        },
-                    )?;
-                    builder.emit(
-                        Instruction::make_abx(OP_CLOSURE, EXPORT_TEMP, child_index),
-                        export.span.line,
-                    );
+                let register = if let Some(register) = function_registers.get(&export.name) {
+                    *register
                 } else {
-                    emit_expr_load(
-                        &mut builder,
-                        &super::CompiledExpr {
-                            span: export.span,
-                            kind: super::CompiledExprKind::Literal(ConstValue::Nil),
-                        },
-                        EXPORT_TEMP,
-                    );
-                }
+                    if let Some(function) = compiled.function(&export.name) {
+                        let child = emit_control_flow_function(compiled, function, context)?;
+                        let child_index = builder.add_child_proto(
+                            child,
+                            Span {
+                                start: 0,
+                                end: 0,
+                                line: 1,
+                                column: 1,
+                            },
+                        )?;
+                        builder.emit(
+                            Instruction::make_abx(OP_CLOSURE, EXPORT_TEMP, child_index),
+                            export.span.line,
+                        );
+                    } else {
+                        emit_expr_load(
+                            &mut builder,
+                            &super::CompiledExpr {
+                                span: export.span,
+                                kind: super::CompiledExprKind::Literal(ConstValue::Nil),
+                            },
+                            EXPORT_TEMP,
+                        );
+                    }
+                    EXPORT_TEMP
+                };
                 builder.emit(
                     Instruction::make_abc(
                         OP_SETFIELD,
                         0,
                         u8::try_from(name_key).unwrap_or(0),
-                        EXPORT_TEMP,
+                        register,
                     ),
                     export.span.line,
                 );

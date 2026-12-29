@@ -1,0 +1,17 @@
+import "lib/math_ext" as math_ext
+import { SCALE, scale_value, Point, make_point } from "lib/math_ext"
+
+let scaled = scale_value(4)
+let point = make_point(2, 5)
+let named = point:sum()
+let namespace_scaled = math_ext.scale_value(5)
+let namespace_point = math_ext.make_point(3, 4)
+let namespace_sum = namespace_point:sum()
+assert(scaled == 12)
+assert(named == 7)
+assert(namespace_scaled == 15)
+assert(namespace_sum == 7)
+assert(table.is_frozen(math_ext))
+let direct_point: Point = make_point(6, 1)
+let direct_sum = direct_point:sum()
+print("scale={scaled} named={named} namespace={namespace_scaled} point=({point.x}, {point.y}) method={point:sum()} direct={direct_sum} frozen=true")

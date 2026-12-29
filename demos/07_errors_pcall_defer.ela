@@ -1,0 +1,26 @@
+fn make_resource(name: any) -> any {
+    let resource = { name: name }
+    let meta = {
+        __close: fn(target, err) { print("close:{target.name}") },
+        __tostring: fn(target) { return "Resource({target.name})" },
+    }
+    table.set_metatable(resource, meta)
+    return resource
+}
+
+fn use_resources() {
+    defer { print("close:block-first") }
+    defer let first = make_resource("first")
+    defer let second = make_resource("second")
+    defer { print("close:block-last") }
+    print("resources={first} {second}")
+}
+
+use_resources()
+
+let (panic_ok, payload) = pcall(fn() { panic({ code: 42, reason: "non-string" }) })
+assert(not panic_ok)
+let (assert_ok, assert_message) = pcall(assert, false, "assert failed")
+assert(not assert_ok)
+print("panic ok={panic_ok} code={payload.code} reason={payload.reason}")
+print("assert ok={assert_ok} message={assert_message}")
