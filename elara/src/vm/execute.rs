@@ -189,8 +189,12 @@ impl<'a> Vm<'a> {
             Some(ObjType::NativeFn) => {
                 let pointer = callee.as_obj().cast::<ObjNativeFn>();
                 // SAFETY: The value tag was verified as ObjType::NativeFn.
-                let (function, data) = unsafe { ((*pointer).function, (*pointer).data) };
-                function(self, args, data)
+                let (function, data, name) =
+                    unsafe { ((*pointer).function, (*pointer).data, (*pointer).name) };
+                self.fire_native_call_hook(name);
+                let result = function(self, args, data);
+                self.fire_native_ret_hook(name);
+                result
             }
             Some(ObjType::Table) => {
                 if let Some(call) = crate::value::metamethods::lookup_metamethod(callee, "__call")
@@ -269,11 +273,23 @@ impl<'a> Vm<'a> {
                 reg_count: regs.len(),
                 closure: current_closure,
                 open_top: frame_open_top,
+                pc: 0,
+                line: 0,
             });
             self.max_frame_depth = self.max_frame_depth.max(self.frames.len());
+            self.debug.last_line = 0;
+            self.fire_call_hook(proto);
             let result = self.run_loop(proto, current_closure, frame_id, &mut regs, &varargs);
             self.close_frame_upvalues(frame_id);
             self.iterators.retain(|(frame, _), _| *frame != frame_id);
+            if result.is_err() {
+                let (line, pc) = self
+                    .frames
+                    .last()
+                    .map(|frame| (frame.line, frame.pc))
+                    .unwrap_or((0, 0));
+                self.fire_ret_hook(proto, line, pc);
+            }
             self.frames.pop();
             match result {
                 Ok(RunOutcome::Return(value)) => break Ok(value),
@@ -327,6 +343,20 @@ impl<'a> Vm<'a> {
         loop {
             if pc >= code_count {
                 return Err(self.runtime_error("Function ended without return"));
+            }
+            let debug_active = self.debug.hook_mask != 0 || self.debug.profiler_enabled;
+            let line = if debug_active {
+                // SAFETY: `pc < code_count`; `proto` is a live prototype.
+                unsafe { (*proto).get_line(pc as u32) }
+            } else {
+                0
+            };
+            if debug_active {
+                if let Some(frame) = self.frames.last_mut() {
+                    frame.pc = pc;
+                    frame.line = line;
+                }
+                self.fire_line_hook(proto, line, pc);
             }
             // SAFETY: `pc < code_count` and `code` owns that many instructions.
             let instruction = unsafe { *code.add(pc) };
@@ -802,6 +832,9 @@ impl<'a> Vm<'a> {
                 }
                 OP_RETURN => {
                     let value = if b != 0 { reg(regs, a)? } else { Value::NIL };
+                    // SAFETY: `proto` is a live prototype and `pc < code_count`.
+                    let line = unsafe { (*proto).get_line(pc as u32) };
+                    self.fire_ret_hook(proto, line, pc);
                     return Ok(RunOutcome::Return(value));
                 }
                 OP_GETTAG => {
