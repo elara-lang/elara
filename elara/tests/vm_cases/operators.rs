@@ -1,15 +1,16 @@
 use core::ptr::{NonNull, null_mut};
 
 use elara::compiler::{
-    Instruction, OP_ADD, OP_BAND, OP_DIV, OP_EQ, OP_GETFIELD, OP_GETTAB, OP_IN, OP_JMP, OP_LE,
-    OP_LEN, OP_LOADBOOL, OP_LT, OP_MOD, OP_POW, OP_RETURN, OP_SELF, OP_SETTAB, OP_SUB, OP_UNM,
-    ProtoContext,
+    Instruction, OP_ADD, OP_BAND, OP_CALL, OP_DIV, OP_EQ, OP_GETFIELD, OP_GETTAB, OP_IN, OP_JMP,
+    OP_LE, OP_LEN, OP_LOADBOOL, OP_LOADI, OP_LT, OP_MOD, OP_POW, OP_RETURN, OP_SELF, OP_SETFIELD,
+    OP_SETTAB, OP_SUB, OP_UNM, ProtoContext,
 };
 use elara::gc::GcAllocator;
 use elara::status::ElaraStatus;
 use elara::value::{
     FieldDesc, GcHeader, InternPool, ObjEnum, ObjEnumType, ObjString, ObjStruct, ObjStructType,
-    ObjTable, ObjType, Value, VariantDesc, table_freeze, table_get_named, table_set_metatable,
+    ObjTable, ObjType, TypeInfo, Value, VariantDesc, table_freeze, table_get_named,
+    table_set_metatable,
 };
 use elara::vm::{RaisedError, Vm};
 
@@ -180,6 +181,10 @@ pub fn vm_struct_enum_field_method_and_type_checking_errors_match_spec() {
         le_proto,
         self_proto,
         field_proto,
+        setfield_proto,
+        array_push_proto,
+        array_join_proto,
+        array_unknown_proto,
     ) = {
         let mut context = ProtoContext::new(&mut alloc, &mut all_objects, &mut pool, 0);
         let gettab_proto = build_proto(
@@ -234,6 +239,53 @@ pub fn vm_struct_enum_field_method_and_type_checking_errors_match_spec() {
             },
             &mut context,
         );
+        let setfield_proto = build_proto(
+            "setfield",
+            |builder, context| {
+                builder.num_params = 2;
+                builder.max_stack_size = 3;
+                assert_eq!(string_constant(builder, context, "x"), 0);
+                builder.emit(Instruction::make_abc(OP_SETFIELD, 0, 0, 1), 1);
+                builder.emit(Instruction::make_abc(OP_RETURN, 0, 1, 0), 1);
+            },
+            &mut context,
+        );
+        let array_push_proto = build_proto(
+            "array_push",
+            |builder, context| {
+                builder.num_params = 1;
+                builder.max_stack_size = 5;
+                assert_eq!(string_constant(builder, context, "push"), 0);
+                builder.emit(Instruction::make_abc(OP_SELF, 1, 0, 0), 1);
+                builder.emit(Instruction::make_asbx(OP_LOADI, 3, 9), 1);
+                builder.emit(Instruction::make_abc(OP_CALL, 1, 3, 1), 1);
+                builder.emit(Instruction::make_abc(OP_RETURN, 1, 1, 0), 1);
+            },
+            &mut context,
+        );
+        let array_join_proto = build_proto(
+            "array_join",
+            |builder, context| {
+                builder.num_params = 1;
+                builder.max_stack_size = 4;
+                assert_eq!(string_constant(builder, context, "join"), 0);
+                builder.emit(Instruction::make_abc(OP_SELF, 1, 0, 0), 1);
+                builder.emit(Instruction::make_abc(OP_CALL, 1, 2, 1), 1);
+                builder.emit(Instruction::make_abc(OP_RETURN, 1, 1, 0), 1);
+            },
+            &mut context,
+        );
+        let array_unknown_proto = build_proto(
+            "array_unknown",
+            |builder, context| {
+                builder.num_params = 1;
+                builder.max_stack_size = 3;
+                assert_eq!(string_constant(builder, context, "nope"), 0);
+                builder.emit(Instruction::make_abc(OP_SELF, 1, 0, 0), 1);
+                builder.emit(Instruction::make_abc(OP_RETURN, 1, 1, 0), 1);
+            },
+            &mut context,
+        );
         (
             binary_proto(&mut context, "add", OP_ADD),
             binary_proto(&mut context, "sub", OP_SUB),
@@ -251,10 +303,19 @@ pub fn vm_struct_enum_field_method_and_type_checking_errors_match_spec() {
             conditional_proto(&mut context, "le", OP_LE),
             self_proto,
             field_proto,
+            setfield_proto,
+            array_push_proto,
+            array_join_proto,
+            array_unknown_proto,
         )
     };
 
-    let mut fields = [FieldDesc::new(x_field, null_mut())];
+    let mut field_type = TypeInfo {
+        tag: 3,
+        optional: 0,
+        reserved: [0; 6],
+    };
+    let mut fields = [FieldDesc::new(x_field, &raw mut field_type)];
     let mut struct_type = ObjStructType {
         header: GcHeader::new(ObjType::StructType, 0),
         name: point_name,
@@ -290,6 +351,16 @@ pub fn vm_struct_enum_field_method_and_type_checking_errors_match_spec() {
         let le = vm.new_closure(le_proto).expect("le closure");
         let self_op = vm.new_closure(self_proto).expect("self closure");
         let field = vm.new_closure(field_proto).expect("field closure");
+        let setfield = vm.new_closure(setfield_proto).expect("setfield closure");
+        let array_push = vm
+            .new_closure(array_push_proto)
+            .expect("array push closure");
+        let array_join = vm
+            .new_closure(array_join_proto)
+            .expect("array join closure");
+        let array_unknown = vm
+            .new_closure(array_unknown_proto)
+            .expect("array unknown closure");
 
         let max = Value::from_i48((1_i64 << 47) - 1);
         let wrapped = vm
@@ -547,6 +618,34 @@ pub fn vm_struct_enum_field_method_and_type_checking_errors_match_spec() {
         assert_error(
             vm.execute(self_op, &[instance]),
             "Unknown method 'm' on type 'Point'",
+        );
+        assert_eq!(
+            vm.execute(setfield, &[instance, Value::from_i48(5)])
+                .expect("typed field write"),
+            instance
+        );
+        assert_error(
+            vm.execute(setfield, &[instance, key_s]),
+            "Type mismatch: expected int, got string",
+        );
+
+        let method_array = vm.new_array(&[Value::from_i48(1)]).expect("method array");
+        assert_eq!(
+            vm.execute(array_push, &[method_array])
+                .expect("array push method"),
+            Value::from_i48(2)
+        );
+        let joined = vm
+            .execute(array_join, &[method_array])
+            .expect("array join method");
+        // SAFETY: The value tag was verified as ObjType::String.
+        assert_eq!(
+            unsafe { (*joined.as_obj().cast::<ObjString>()).as_bytes() },
+            b"19"
+        );
+        assert_error(
+            vm.execute(array_unknown, &[method_array]),
+            "Attempt to call method 'nope' on array",
         );
     }
 

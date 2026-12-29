@@ -1,3 +1,4 @@
+mod array_methods;
 pub mod error;
 mod execute;
 pub mod fiber;

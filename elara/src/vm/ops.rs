@@ -563,6 +563,11 @@ impl Vm<'_> {
                     "Unknown field '{field_name}' for type '{type_name}'"
                 )));
             };
+            // SAFETY: Descriptor pointer was checked above and index < field_count.
+            let field_type = unsafe { (*(*ty).fields.add(index)).ty };
+            if let Err(message) = super::type_ops::validate_field_type(value, field_type) {
+                return Err(self.runtime_error(message));
+            }
             // SAFETY: The value is a live ObjStruct and index < field_count.
             unsafe {
                 let instance = &mut *pointer;
@@ -594,7 +599,6 @@ impl Vm<'_> {
                 }
                 (instance.ty, instance.variant, found)
             };
-            let _ = variant;
             let Some(index) = field_index else {
                 // SAFETY: Descriptor pointer was checked above.
                 let type_name = unsafe { type_name((*ty).name) };
@@ -603,6 +607,15 @@ impl Vm<'_> {
                     "Unknown field '{field_name}' for type '{type_name}'"
                 )));
             };
+            // SAFETY: The descriptor pointer is live and index is within variant fields.
+            let field_type = unsafe {
+                let descriptor = &*ty;
+                let variant_desc = &*descriptor.variants.add(variant as usize);
+                (*variant_desc.fields.add(index)).ty
+            };
+            if let Err(message) = super::type_ops::validate_field_type(value, field_type) {
+                return Err(self.runtime_error(message));
+            }
             // SAFETY: The value is a live ObjEnum and index is within payload.
             unsafe {
                 let instance = &mut *pointer;
@@ -662,6 +675,23 @@ impl Vm<'_> {
         }
         if receiver.is_obj_type(ObjType::Table) {
             return self.get_field(receiver, name);
+        }
+        if receiver.is_obj_type(ObjType::Array) {
+            let method_name = String::from_utf8_lossy(name).into_owned();
+            if let Some(index) = crate::compiler::ARRAY_METHODS
+                .iter()
+                .position(|candidate| *candidate == method_name)
+            {
+                let native_name = format!("array.{method_name}");
+                return self.new_native(
+                    &native_name,
+                    super::array_methods::array_method_native,
+                    index,
+                );
+            }
+            return Err(
+                self.runtime_error(format!("Attempt to call method '{method_name}' on array"))
+            );
         }
         let method_name = String::from_utf8_lossy(name);
         Err(self.runtime_error(format!(
