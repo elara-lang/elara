@@ -24,3 +24,8 @@ fn elara_script_execution_reports_root_yield() {
 fn repl_evaluates_expressions_prints_values_handles_continuations_and_errors() {
     stdlib_cli_cases::repl::repl_evaluates_expressions_prints_values_handles_continuations_and_errors();
 }
+
+#[test]
+fn elarac_strip_and_check_flags_produce_stripped_valid_bytecode() {
+    stdlib_cli_cases::elarac::elarac_strip_and_check_flags_produce_stripped_valid_bytecode();
+}

@@ -243,12 +243,34 @@ pub(crate) fn encode_compiled_module(
     compiled: &CompiledModule,
     proto: *mut ObjProto,
 ) -> Result<Vec<u8>, CompileError> {
+    encode_compiled_module_raw(compiled, proto, false)
+}
+
+pub fn encode_compiled_module_with_options(
+    compiled: &CompiledModule,
+    proto: &ObjProto,
+    strip_debug_info: bool,
+) -> Result<Vec<u8>, CompileError> {
+    let pointer = (proto as *const ObjProto).cast_mut();
+    encode_compiled_module_raw(compiled, pointer, strip_debug_info)
+}
+
+fn encode_compiled_module_raw(
+    compiled: &CompiledModule,
+    proto: *mut ObjProto,
+    strip_debug_info: bool,
+) -> Result<Vec<u8>, CompileError> {
     let (types, interface) = encode_module_tables(&compiled.interface).map_err(bytecode_error)?;
     // SAFETY: `proto` is a live prototype built for `compiled`.
     let bytecode_proto = unsafe { proto_to_bytecode(proto)? };
-    let payload = encode_module_payload(&types, &interface, &bytecode_proto, false)
+    let payload = encode_module_payload(&types, &interface, &bytecode_proto, strip_debug_info)
         .map_err(bytecode_error)?;
-    Ok(encode_container(&payload, 0))
+    let flags = if strip_debug_info {
+        crate::compiler::bytecode::FLAG_STRIP_DEBUG_INFO
+    } else {
+        0
+    };
+    Ok(encode_container(&payload, flags))
 }
 
 unsafe fn proto_to_bytecode(proto: *mut ObjProto) -> Result<BytecodeProto, CompileError> {

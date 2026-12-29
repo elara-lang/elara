@@ -4,10 +4,10 @@ use std::ffi::CString;
 use std::path::Path;
 use std::process::ExitCode;
 
-use elara::compiler::{LoadFrame, ObjProto, disassemble_instruction};
+use elara::compiler::{LoadFrame, format_proto_tree};
 use elara::ffi::FfiStatus;
 use elara::library::build_cli_search_path;
-use elara::value::{ObjString, ObjType, Value};
+use elara::value::{ObjType, Value};
 use elara::vm::{ELARA_CAP_CLI_DEFAULT, ELARA_CAP_SANDBOX, ObjClosure};
 
 const USAGE: &str = "usage: elara [options] [script.ela|script.elac] [args...]\n\
@@ -133,62 +133,6 @@ fn report_failure(state: *mut elara::ElaraState, label: &str, status: FfiStatus)
     ExitCode::from(1)
 }
 
-fn proto_string(pointer: *mut ObjString) -> String {
-    if pointer.is_null() {
-        return String::new();
-    }
-    // SAFETY: Non-null prototype name pointers reference live ObjString objects.
-    let bytes = unsafe { (*pointer).as_bytes() };
-    String::from_utf8_lossy(bytes).into_owned()
-}
-
-unsafe fn render_proto(proto: *mut ObjProto, fallback_source: &str, output: &mut String) {
-    if proto.is_null() {
-        return;
-    }
-    // SAFETY: `proto` points to a live ObjProto tree owned by the state.
-    let proto_ref = unsafe { &*proto };
-    let name = proto_string(proto_ref.name);
-    let name = if name.is_empty() {
-        "<anonymous>".to_string()
-    } else {
-        name
-    };
-    let source = proto_string(proto_ref.source_name);
-    let source = if source.is_empty() {
-        fallback_source.to_string()
-    } else {
-        source
-    };
-    output.push_str(&format!(
-        "-- {name} ({source}) params={} max_stack={} upvals={}\n",
-        proto_ref.num_params, proto_ref.max_stack_size, proto_ref.upvalue_count
-    ));
-    let instructions = if proto_ref.code.is_null() || proto_ref.code_count == 0 {
-        &[][..]
-    } else {
-        // SAFETY: `code` owns `code_count` initialized instructions.
-        unsafe { core::slice::from_raw_parts(proto_ref.code, proto_ref.code_count as usize) }
-    };
-    for (pc, instruction) in instructions.iter().enumerate() {
-        output.push_str(&format!(
-            "{pc}  {}  {}\n",
-            proto_ref.get_line(pc as u32),
-            disassemble_instruction(*instruction)
-        ));
-    }
-    if !proto_ref.protos.is_null() {
-        for index in 0..proto_ref.proto_count as usize {
-            // SAFETY: `protos` owns `proto_count` live child prototype pointers.
-            let child = unsafe { *proto_ref.protos.add(index) };
-            // SAFETY: Child prototypes are live and owned by the parent tree.
-            unsafe {
-                render_proto(child, &source, output);
-            }
-        }
-    }
-}
-
 fn disassemble_source(
     state: *mut elara::ElaraState,
     name: &str,
@@ -200,11 +144,8 @@ fn disassemble_source(
     let state_ref = unsafe { &mut *state };
     match elara::ffi::compile::compile_source_to_proto(state_ref, name, source, frame) {
         Ok((_compiled, proto)) => {
-            let mut output = String::new();
             // SAFETY: `proto` is a live prototype tree owned by the state.
-            unsafe {
-                render_proto(proto, name, &mut output);
-            }
+            let output = unsafe { format_proto_tree(&*proto, name) };
             print!("{output}");
             Ok(())
         }
@@ -221,11 +162,8 @@ fn disassemble_closure(closure: Value, fallback_source: &str) {
     }
     // SAFETY: The value tag was verified as ObjType::Closure.
     let closure_ref = unsafe { &*closure.as_obj().cast::<ObjClosure>() };
-    let mut output = String::new();
     // SAFETY: The closure owns a live prototype tree.
-    unsafe {
-        render_proto(closure_ref.proto, fallback_source, &mut output);
-    }
+    let output = unsafe { format_proto_tree(&*closure_ref.proto, fallback_source) };
     print!("{output}");
 }
 
