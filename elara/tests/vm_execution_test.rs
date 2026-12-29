@@ -24,3 +24,8 @@ fn istype_checktype_gettag_and_struct_enum_constructors_execute() {
 fn vm_stack_growth_rebases_frames_and_open_upvalues() {
     vm_cases::frames::vm_stack_growth_rebases_frames_and_open_upvalues();
 }
+
+#[test]
+fn vm_tail_calls_reuse_frames_and_pcall_wraps_true_and_false_tuples() {
+    vm_cases::tailcall::vm_tail_calls_reuse_frames_and_pcall_wraps_true_and_false_tuples();
+}
