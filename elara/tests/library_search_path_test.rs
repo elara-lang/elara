@@ -342,3 +342,13 @@ fn library_search_path_order_is_script_then_lib_flag_then_local_ini_then_env_the
 fn disabled_filesystem_and_so_candidates_are_skipped_as_not_found() {
     library_search_path_cases::candidates::run();
 }
+
+#[test]
+fn library_relative_lib_path_resolves_against_the_ini_directory() {
+    library_search_path_cases::ini::relative_lib_path_resolves_against_the_ini_directory();
+}
+
+#[test]
+fn library_ini_syntax_error_stops_the_cli_before_the_script() {
+    library_search_path_cases::ini::ini_syntax_error_stops_the_cli_before_the_script();
+}
