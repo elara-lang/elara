@@ -139,6 +139,44 @@ impl InternPool {
         }
     }
 
+    /// # Safety
+    ///
+    /// `string` must be a live interned string allocated by this pool.
+    pub unsafe fn remove_string(&mut self, string: *mut ObjString) {
+        if self.buckets.is_null() || self.capacity == 0 {
+            return;
+        }
+        let mut found = false;
+        for index in 0..self.capacity {
+            // SAFETY: `index < capacity` within the bucket array.
+            let entry = unsafe { *self.buckets.add(index) };
+            if entry == string {
+                found = true;
+                break;
+            }
+        }
+        if !found {
+            return;
+        }
+        let mut live = Vec::with_capacity(self.count.saturating_sub(1));
+        for index in 0..self.capacity {
+            // SAFETY: `index < capacity` within the bucket array.
+            let entry = unsafe { *self.buckets.add(index) };
+            if !entry.is_null() && entry != string {
+                live.push(entry);
+            }
+        }
+        // SAFETY: The bucket array owns `capacity` pointer slots.
+        unsafe { core::ptr::write_bytes(self.buckets, 0, self.capacity) };
+        self.count = 0;
+        for entry in live {
+            // SAFETY: `entry` is a live interned string with cached hash.
+            let hash = unsafe { (*entry).header.aux_hash };
+            self.insert_unique(entry, hash);
+            self.count += 1;
+        }
+    }
+
     pub fn clear_buckets(&mut self, alloc: &mut GcAllocator) {
         if !self.buckets.is_null() && self.capacity > 0 {
             let bytes = self.capacity * size_of::<*mut ObjString>();
