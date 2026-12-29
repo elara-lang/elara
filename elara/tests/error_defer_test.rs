@@ -10,3 +10,13 @@ fn defer_without_close_metamethod_raises_exact_error_and_nil_false_are_ignored()
     defer_cases::close::defer_without_close_metamethod_raises_exact_error_and_nil_false_are_ignored(
     );
 }
+
+#[test]
+fn defer_runs_on_return_break_continue_and_error_unwinding_with_err_argument() {
+    defer_cases::exit_paths::defer_runs_on_return_break_continue_and_error_unwinding_with_err_argument();
+}
+
+#[test]
+fn errors_in_close_hooks_replace_the_inflight_error_while_remaining_hooks_run() {
+    defer_cases::hook_errors::errors_in_close_hooks_replace_the_inflight_error_while_remaining_hooks_run();
+}

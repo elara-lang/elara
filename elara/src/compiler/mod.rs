@@ -33,7 +33,7 @@ pub use callable::{
     check_return_value, dispatch_call, is_callable_value,
 };
 pub use closure::{CellId, CellStore, ClosureCapture, ClosureError, ClosureValue};
-pub use defer::{DeferEntry, DeferStack};
+pub use defer::{DeferEntry, DeferFailure, DeferInvoker, DeferRuntime, DeferStack};
 pub use destructure::{
     MatchAllocator, PatternBindError, bind_declaration, bind_destructuring,
     bind_destructuring_with_allocator, bind_destructuring_with_types, bind_patterns,
