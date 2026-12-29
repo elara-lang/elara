@@ -1,5 +1,8 @@
 #![allow(dead_code)]
 
+pub mod metamethods;
+pub mod metamethods_table;
+pub mod metamethods_types;
 pub mod operator_support;
 pub mod operators;
 pub mod operators_arithmetic;

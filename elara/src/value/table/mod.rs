@@ -8,7 +8,10 @@ use crate::gc::GcAllocator;
 use crate::status::ElaraStatus;
 use crate::types::value_type_name;
 
-use super::{GcHeader, ObjTable, ObjType, TableKeyError, Value, validate_table_key};
+use super::{
+    GcHeader, ObjString, ObjTable, ObjType, TABLE_FLAG_WEAK_K, TABLE_FLAG_WEAK_V, TableKeyError,
+    Value, validate_table_key,
+};
 
 const MAX_METATABLE_DEPTH: usize = 100;
 
@@ -73,6 +76,30 @@ pub(crate) fn metamethod(value: Value, name: &str) -> Option<Value> {
         return None;
     }
     meta::metamethod(value.as_obj().cast::<ObjTable>(), name)
+}
+
+pub(crate) fn named_field(table: *mut ObjTable, name: &str) -> Option<Value> {
+    meta::lookup_named(table, name)
+}
+
+fn weak_flags(metatable: *mut ObjTable) -> u32 {
+    if metatable.is_null() {
+        return 0;
+    }
+    let Some(mode) = meta::lookup_named(metatable, "__mode") else {
+        return 0;
+    };
+    if !mode.is_obj_type(ObjType::String) {
+        return 0;
+    }
+    // SAFETY: The value tag was verified as ObjType::String.
+    let bytes = unsafe { (*mode.as_obj().cast::<ObjString>()).as_bytes() };
+    match bytes {
+        b"k" => TABLE_FLAG_WEAK_K,
+        b"v" => TABLE_FLAG_WEAK_V,
+        b"kv" => TABLE_FLAG_WEAK_K | TABLE_FLAG_WEAK_V,
+        _ => 0,
+    }
 }
 
 pub fn table_from_entries(
@@ -268,5 +295,11 @@ pub fn table_set_metatable(table: Value, metatable: Value) -> Result<(), TableEr
         return Err(TableError::runtime("Metatable must be a table or nil"));
     };
     meta::set_metatable(pointer, new_metatable);
+    let weak = weak_flags(new_metatable);
+    // SAFETY: `table` points to a live ObjTable and `pointer` is its address.
+    unsafe {
+        let table = &mut *pointer;
+        table.flags = (table.flags & !(TABLE_FLAG_WEAK_K | TABLE_FLAG_WEAK_V)) | weak;
+    }
     Ok(())
 }

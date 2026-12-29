@@ -1,6 +1,6 @@
 use crate::ast::{BinaryOp, UnaryOp};
 
-use crate::value::{ObjString, ObjType, Value, table};
+use crate::value::{ObjString, ObjType, Value, metamethods};
 
 use super::{
     OperatorContext, OperatorError, OperatorInvoker, binary_error, integer, string, unary_error,
@@ -16,8 +16,8 @@ fn number_f64(value: Value) -> Option<f64> {
     }
 }
 
-fn metamethod(left: Value, right: Value, name: &str) -> Option<Value> {
-    table::metamethod(left, name).or_else(|| table::metamethod(right, name))
+fn metamethod(left: Value, right: Value, name: &str) -> Option<(Value, [Value; 2])> {
+    metamethods::binary_metamethod(left, right, name)
 }
 
 fn metamethod_name(op: BinaryOp) -> &'static str {
@@ -63,8 +63,8 @@ fn add(
         };
         return string(context, &bytes);
     }
-    if let Some(metamethod) = metamethod(left, right, "__add") {
-        return invoke(metamethod, &[left, right]);
+    if let Some((metamethod, args)) = metamethod(left, right, "__add") {
+        return invoke(metamethod, &args);
     }
     Err(binary_error(BinaryOp::Add, left, right))
 }
@@ -90,8 +90,8 @@ fn arithmetic(
         };
         return Ok(Value::from_f64(float_op(left, right)));
     }
-    if let Some(metamethod) = metamethod(left, right, metamethod_name(op)) {
-        return invoke(metamethod, &[left, right]);
+    if let Some((metamethod, args)) = metamethod(left, right, metamethod_name(op)) {
+        return invoke(metamethod, &args);
     }
     Err(binary_error(op, left, right))
 }
@@ -107,8 +107,8 @@ fn div(
         };
         return Ok(Value::from_f64(left / right));
     }
-    if let Some(metamethod) = metamethod(left, right, "__div") {
-        return invoke(metamethod, &[left, right]);
+    if let Some((metamethod, args)) = metamethod(left, right, "__div") {
+        return invoke(metamethod, &args);
     }
     Err(binary_error(BinaryOp::Div, left, right))
 }
@@ -137,8 +137,8 @@ fn modulo(
         }
         return Ok(Value::from_f64(left % right));
     }
-    if let Some(metamethod) = metamethod(left, right, "__mod") {
-        return invoke(metamethod, &[left, right]);
+    if let Some((metamethod, args)) = metamethod(left, right, "__mod") {
+        return invoke(metamethod, &args);
     }
     Err(binary_error(BinaryOp::Mod, left, right))
 }
@@ -154,8 +154,8 @@ fn pow(
         };
         return Ok(Value::from_f64(left.powf(right)));
     }
-    if let Some(metamethod) = metamethod(left, right, "__pow") {
-        return invoke(metamethod, &[left, right]);
+    if let Some((metamethod, args)) = metamethod(left, right, "__pow") {
+        return invoke(metamethod, &args);
     }
     Err(binary_error(BinaryOp::Pow, left, right))
 }
@@ -234,7 +234,7 @@ pub(super) fn neg(
     if value.is_float() {
         return Ok(Value::from_f64(-value.as_f64()));
     }
-    if let Some(metamethod) = table::metamethod(value, "__unm") {
+    if let Some(metamethod) = metamethods::lookup_metamethod(value, "__unm") {
         return invoke(metamethod, &[value]);
     }
     Err(unary_error(UnaryOp::Neg, value))

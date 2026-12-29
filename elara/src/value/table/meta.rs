@@ -15,9 +15,16 @@ pub(super) fn metamethod(table: *mut ObjTable, name: &str) -> Option<Value> {
     if metatable.is_null() {
         return None;
     }
-    // SAFETY: A non-null metatable pointer references a live ObjTable.
+    lookup_named(metatable, name)
+}
+
+pub(super) fn lookup_named(table: *mut ObjTable, name: &str) -> Option<Value> {
+    if table.is_null() {
+        return None;
+    }
+    // SAFETY: A non-null table pointer references a live ObjTable.
     let (entries, mask) = unsafe {
-        let table = &*metatable;
+        let table = &*table;
         (table.entries, table.mask)
     };
     if entries.is_null() {

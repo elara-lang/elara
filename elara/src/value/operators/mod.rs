@@ -186,6 +186,13 @@ pub(super) fn in_error(left: Value, right: Value) -> OperatorError {
 }
 
 fn length(value: Value, invoke: &mut OperatorInvoker<'_>) -> Result<Value, OperatorError> {
+    if let Some(metamethod) = super::metamethods::lookup_metamethod(value, "__len") {
+        let result = invoke(metamethod, &[value])?;
+        if !result.is_int() {
+            return Err(OperatorError::runtime("__len must return an int"));
+        }
+        return Ok(result);
+    }
     if value.is_obj_type(ObjType::String) {
         // SAFETY: The value tag was verified as ObjType::String.
         let bytes = unsafe { (*value.as_obj().cast::<ObjString>()).as_bytes() };
@@ -195,13 +202,6 @@ fn length(value: Value, invoke: &mut OperatorInvoker<'_>) -> Result<Value, Opera
         return array_len(value).map_err(map_array_error);
     }
     if value.is_obj_type(ObjType::Table) {
-        if let Some(metamethod) = super::table::metamethod(value, "__len") {
-            let result = invoke(metamethod, &[value])?;
-            if !result.is_int() {
-                return Err(OperatorError::runtime("__len must return an int"));
-            }
-            return Ok(result);
-        }
         return table_len(value).map_err(map_table_error);
     }
     Err(OperatorError::runtime(format!(
