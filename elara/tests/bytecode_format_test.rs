@@ -1,13 +1,14 @@
 use elara::ast::{Span, TypeExpr, TypeExprKind};
 use elara::compiler::bytecode::{
-    BYTECODE_MAGIC, BuiltinTypeTag, BytecodeExport, BytecodeExportKind, BytecodeField,
-    BytecodeHeader, BytecodeInterface, BytecodeReader, BytecodeType, BytecodeTypeTable,
-    BytecodeVariant, ENDIANNESS_LITTLE, FLAG_STRIP_DEBUG_INFO, HEADER_SIZE, PTR_SIZE_COMPAT,
-    VERSION_MAJOR, VERSION_MINOR, crc32c, encode_container, encode_module_tables,
-    encode_stripped_container, read_f64_le, read_i64_le, read_u16_le, read_u32_le, write_f64_le,
-    write_i64_le, write_u16_le, write_u32_le,
+    BYTECODE_MAGIC, BuiltinTypeTag, BytecodeConstant, BytecodeExport, BytecodeExportKind,
+    BytecodeField, BytecodeHeader, BytecodeInterface, BytecodeLineRun, BytecodeProto,
+    BytecodeReader, BytecodeType, BytecodeTypeTable, BytecodeUpvalue, BytecodeVariant,
+    CANONICAL_NAN_BITS, ENDIANNESS_LITTLE, FLAG_STRIP_DEBUG_INFO, HEADER_SIZE, PTR_SIZE_COMPAT,
+    VERSION_MAJOR, VERSION_MINOR, crc32c, encode_container, encode_module_payload,
+    encode_module_tables, encode_stripped_container, read_f64_le, read_i64_le, read_u16_le,
+    read_u32_le, write_f64_le, write_i64_le, write_u16_le, write_u32_le,
 };
-use elara::compiler::{ModuleInterface, ModuleValueKind};
+use elara::compiler::{Instruction, ModuleInterface, ModuleValueKind, OP_LOADI, OP_RETURN};
 use elara::types::{
     EnumTypeDecl, FieldInfo, StructTypeDecl, TypeDeclInfo, TypeDeclKind, VariantInfo,
 };
@@ -225,4 +226,152 @@ fn bytecode_round_trips_types_interfaces_protos_constants_upvalues_and_line_tabl
         ],
     };
     assert!(duplicate.encode(&mut Vec::new()).is_err());
+
+    let child = BytecodeProto {
+        source_name: "child.ela".to_string(),
+        name: "inner".to_string(),
+        num_params: 1,
+        is_vararg: 0,
+        max_stack_size: 4,
+        flags: 2,
+        code: vec![Instruction::make_abc(OP_RETURN, 0, 1, 0).0],
+        constants: vec![BytecodeConstant::String("child".to_string())],
+        upvalues: vec![BytecodeUpvalue {
+            index: 0,
+            is_local: 1,
+            is_const: 0,
+            reserved: 0,
+        }],
+        line_runs: vec![BytecodeLineRun { line: 7, count: 1 }],
+        children: Vec::new(),
+    };
+    let root = BytecodeProto {
+        source_name: "sample.ela".to_string(),
+        name: "main".to_string(),
+        num_params: 0,
+        is_vararg: 0,
+        max_stack_size: 8,
+        flags: 1,
+        code: vec![
+            Instruction::make_asbx(OP_LOADI, 0, 42).0,
+            Instruction::make_abc(OP_RETURN, 0, 1, 0).0,
+        ],
+        constants: vec![
+            BytecodeConstant::Nil,
+            BytecodeConstant::Bool(true),
+            BytecodeConstant::Bool(false),
+            BytecodeConstant::Int(-123_456_789),
+            BytecodeConstant::Float(1.5),
+            BytecodeConstant::String("hello".to_string()),
+            BytecodeConstant::Type(1),
+        ],
+        upvalues: Vec::new(),
+        line_runs: vec![BytecodeLineRun { line: 1, count: 2 }],
+        children: vec![child],
+    };
+    let proto_payload =
+        encode_module_payload(&module_types, &module_exports, &root, false).expect("payload");
+    let mut proto_reader = BytecodeReader::new(&proto_payload);
+    assert_eq!(
+        BytecodeTypeTable::decode(&mut proto_reader).expect("decode payload types"),
+        module_types
+    );
+    assert_eq!(
+        BytecodeInterface::decode(&mut proto_reader).expect("decode payload interface"),
+        module_exports
+    );
+    assert_eq!(
+        BytecodeProto::decode(&mut proto_reader).expect("decode payload proto"),
+        root
+    );
+    assert!(proto_reader.is_empty());
+
+    let nan_proto = BytecodeProto {
+        code: vec![0],
+        constants: vec![BytecodeConstant::Float(f64::NAN)],
+        ..BytecodeProto::default()
+    };
+    let mut nan_bytes = Vec::new();
+    nan_proto.encode(&mut nan_bytes, false).expect("nan encode");
+    let nan_decoded = BytecodeProto::decode(&mut BytecodeReader::new(&nan_bytes)).expect("nan");
+    let BytecodeConstant::Float(value) = nan_decoded.constants[0] else {
+        panic!("expected float constant");
+    };
+    assert!(value.is_nan());
+    assert_eq!(value.to_bits(), CANONICAL_NAN_BITS);
+}
+
+#[test]
+fn stripped_bytecode_has_zero_line_runs_and_empty_names_and_loads_successfully() {
+    let child = BytecodeProto {
+        source_name: "child.ela".to_string(),
+        name: "inner".to_string(),
+        num_params: 1,
+        is_vararg: 0,
+        max_stack_size: 4,
+        flags: 2,
+        code: vec![Instruction::make_abc(OP_RETURN, 0, 1, 0).0],
+        constants: vec![BytecodeConstant::Nil],
+        upvalues: vec![BytecodeUpvalue {
+            index: 0,
+            is_local: 1,
+            is_const: 0,
+            reserved: 0,
+        }],
+        line_runs: vec![BytecodeLineRun { line: 9, count: 1 }],
+        children: Vec::new(),
+    };
+    let root = BytecodeProto {
+        source_name: "module.ela".to_string(),
+        name: "module".to_string(),
+        num_params: 0,
+        is_vararg: 0,
+        max_stack_size: 2,
+        flags: 1,
+        code: vec![Instruction::make_abc(OP_RETURN, 0, 1, 0).0],
+        constants: vec![BytecodeConstant::Bool(true)],
+        upvalues: Vec::new(),
+        line_runs: vec![BytecodeLineRun { line: 1, count: 1 }],
+        children: vec![child],
+    };
+    let types = BytecodeTypeTable::default();
+    let interface = BytecodeInterface::default();
+    let payload = encode_module_payload(&types, &interface, &root, true).expect("strip payload");
+    let container = encode_container(&payload, FLAG_STRIP_DEBUG_INFO);
+    let header = BytecodeHeader::decode(&container[..HEADER_SIZE]).expect("header");
+    assert!(header.is_stripped());
+    let mut reader = BytecodeReader::new(&payload);
+    assert_eq!(
+        BytecodeTypeTable::decode(&mut reader).expect("types"),
+        types
+    );
+    assert_eq!(
+        BytecodeInterface::decode(&mut reader).expect("interface"),
+        interface
+    );
+    let loaded = BytecodeProto::decode(&mut reader).expect("stripped proto");
+    assert!(reader.is_empty());
+    assert!(loaded.source_name.is_empty());
+    assert!(loaded.name.is_empty());
+    assert!(loaded.line_runs.is_empty());
+    assert_eq!(loaded.code, root.code);
+    assert_eq!(loaded.constants, root.constants);
+    assert_eq!(loaded.upvalues, root.upvalues);
+    assert_eq!(loaded.children.len(), 1);
+    assert!(loaded.children[0].source_name.is_empty());
+    assert!(loaded.children[0].name.is_empty());
+    assert!(loaded.children[0].line_runs.is_empty());
+    assert_eq!(
+        loaded.children[0].code,
+        vec![Instruction::make_abc(OP_RETURN, 0, 1, 0).0]
+    );
+    assert_eq!(
+        loaded.children[0].upvalues,
+        vec![BytecodeUpvalue {
+            index: 0,
+            is_local: 1,
+            is_const: 0,
+            reserved: 0,
+        }]
+    );
 }
