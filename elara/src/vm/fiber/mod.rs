@@ -19,6 +19,10 @@ pub const ELARA_MAX_STACK_SLOTS: usize = 65536;
 pub const ELARA_MAX_CALL_DEPTH: usize = 1024;
 pub const ELARA_INITIAL_FRAME_CAPACITY: usize = 8;
 
+pub const FRAME_FLAG_PCALL: u8 = 1 << 0;
+pub const FRAME_FLAG_C_BOUNDARY: u8 = 1 << 1;
+pub const FRAME_FLAG_METHOD: u8 = 1 << 2;
+
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FiberStatus {
@@ -293,6 +297,45 @@ impl ObjFiber {
             self.frames.add(slot).write(CallFrame::EMPTY);
         }
         Some(frame)
+    }
+
+    #[must_use]
+    pub fn has_c_boundary(&self) -> bool {
+        if self.frame_count == 0 || self.frames.is_null() {
+            return false;
+        }
+        for index in 0..self.frame_count as usize {
+            // SAFETY: `index < frame_count` and `frames` owns `frame_capacity`
+            // initialized CallFrame slots.
+            let frame = unsafe { &*self.frames.add(index) };
+            if frame.flags & FRAME_FLAG_C_BOUNDARY != 0 {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn close_upvalues(&mut self) {
+        let mut current = self.open_upvalues;
+        while !current.is_null() {
+            // SAFETY: Every node in `open_upvalues` is a live ObjUpvalue
+            // linked by `next_open`.
+            let next = unsafe { (*current).next_open };
+            let stack_idx = unsafe { (*current).stack_idx };
+            if stack_idx != ObjUpvalue::CLOSED_STACK_IDX {
+                // SAFETY: An open upvalue's `location` points into this
+                // fiber's live stack slot at `stack_idx`.
+                unsafe {
+                    let upvalue = &mut *current;
+                    upvalue.closed = *upvalue.location;
+                    upvalue.location = &raw mut upvalue.closed;
+                    upvalue.stack_idx = ObjUpvalue::CLOSED_STACK_IDX;
+                    upvalue.next_open = core::ptr::null_mut();
+                }
+            }
+            current = next;
+        }
+        self.open_upvalues = core::ptr::null_mut();
     }
 
     fn rebase_upvalues(&mut self, new_stack: *mut Value) {
