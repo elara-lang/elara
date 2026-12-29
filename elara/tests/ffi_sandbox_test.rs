@@ -1,14 +1,16 @@
-use core::ffi::{CStr, c_void};
-use core::ptr::{null, null_mut};
+use core::ffi::{CStr, c_char, c_void};
+use core::ptr::{NonNull, null, null_mut};
+use std::ffi::CString;
 use std::mem::size_of;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
+use elara::compiler::{Instruction, OP_LOADI, OP_RETURN, OP_YIELD, ProtoBuilder, ProtoContext};
 use elara::ffi::{ElaraCallContext, ElaraConfig, ElaraState, ElaraUserdataDesc, FfiStatus};
 use elara::gc::default_alloc_fn;
 use elara::status::ElaraStatus;
-use elara::value::{ObjString, ObjType, Value};
-use elara::vm::{ELARA_CAP_SAFE_DEFAULT, ELARA_CAP_STDIO, ELARA_CAP_SYS_ENV, Vm};
+use elara::value::{GcHeader, ObjString, ObjType, Value};
+use elara::vm::{ELARA_CAP_SAFE_DEFAULT, ELARA_CAP_STDIO, ELARA_CAP_SYS_ENV, ObjClosure, Vm};
 
 mod common;
 mod stdlib_cases;
@@ -578,6 +580,144 @@ fn ffi_userdata_checks_tags_and_runs_finalizers_and_trace_marking() {
 fn ffi_eval_call_resume_and_parse_preserve_values_across_gc_roots() {
     let state = elara::elara_open();
     assert!(!state.is_null());
+
+    let name = CString::new("ffi_module").unwrap();
+    let source = CString::new("export const ANSWER = 7\n").unwrap();
+    let mut bytecode: *mut u8 = null_mut();
+    let mut bytecode_len = 0usize;
+    assert_eq!(
+        elara::elara_compile_to_bytecode(
+            state,
+            name.as_ptr(),
+            source.as_ptr(),
+            &mut bytecode,
+            &mut bytecode_len,
+        ),
+        FfiStatus::Ok
+    );
+    assert!(!bytecode.is_null());
+    assert!(bytecode_len > 0);
+    let mut loaded = Value::NIL;
+    assert_eq!(
+        elara::elara_load_bytecode(state, bytecode, bytecode_len, &mut loaded),
+        FfiStatus::Ok
+    );
+    assert!(elara::elara_is_function(state, loaded));
+    let bytes_with_buffer = elara::elara_get_bytes_allocated(state);
+    elara::elara_free_buffer(state, bytecode, bytecode_len);
+    assert!(elara::elara_get_bytes_allocated(state) < bytes_with_buffer);
+
+    let key = elara::elara_val_string(state, b"ANSWER".as_ptr().cast(), 6);
+    let mut exported = Value::NIL;
+    assert_eq!(
+        elara::elara_call(state, loaded, null(), 0, &mut exported),
+        FfiStatus::Ok
+    );
+    assert!(elara::elara_is_table(state, exported));
+    let mut answer = Value::NIL;
+    assert_eq!(
+        elara::elara_table_get(state, exported, key, &mut answer),
+        FfiStatus::Ok
+    );
+    assert_eq!(answer.to_i64(), Some(7));
+
+    let eval_name = CString::new("eval_module").unwrap();
+    let eval_source = CString::new("export fn value() { return 42 }\n").unwrap();
+    let mut eval_exports = Value::NIL;
+    assert_eq!(
+        elara::elara_eval(
+            state,
+            eval_name.as_ptr(),
+            eval_source.as_ptr(),
+            &mut eval_exports,
+        ),
+        FfiStatus::Ok
+    );
+    let value_key = elara::elara_val_string(state, b"value".as_ptr().cast(), 5);
+    let mut callable = Value::NIL;
+    assert_eq!(
+        elara::elara_table_get(state, eval_exports, value_key, &mut callable),
+        FfiStatus::Ok
+    );
+    assert!(elara::elara_is_function(state, callable));
+    let mut call_result = Value::NIL;
+    assert_eq!(
+        elara::elara_call(state, callable, null(), 0, &mut call_result),
+        FfiStatus::Ok,
+        "{}",
+        unsafe { (*state).last_error_message() }
+    );
+    assert_eq!(call_result.to_i64(), Some(42));
+
+    let bad_source = CString::new("return 1\n").unwrap();
+    let mut bad_result = Value::NIL;
+    assert_eq!(
+        elara::elara_eval(
+            state,
+            eval_name.as_ptr(),
+            bad_source.as_ptr(),
+            &mut bad_result,
+        ),
+        FfiStatus::ErrSyntax
+    );
+
+    let (yield_closure, _proto) = {
+        // SAFETY: `state` was returned by `elara_open` and remains open.
+        let state_ref = unsafe { &mut *state };
+        let mut context = ProtoContext::new(
+            &mut state_ref.alloc,
+            &mut state_ref.all_objects,
+            &mut state_ref.pool,
+            state_ref.gc_color,
+        );
+        let mut builder = ProtoBuilder::new("yield_fn");
+        builder.max_stack_size = 4;
+        builder.emit(Instruction::make_asbx(OP_LOADI, 0, 123), 1);
+        builder.emit(Instruction::make_abc(OP_YIELD, 0, 1, 0), 1);
+        builder.emit(Instruction::make_abc(OP_RETURN, 0, 1, 0), 1);
+        let proto = builder.build(&mut context).expect("yield proto");
+        let closure = unsafe {
+            ObjClosure::allocate(
+                &mut state_ref.alloc,
+                &mut state_ref.all_objects,
+                state_ref.gc_color,
+                proto,
+            )
+        }
+        .expect("yield closure");
+        (
+            Value::from_obj(
+                NonNull::new(closure.cast::<GcHeader>()).unwrap(),
+                ObjType::Closure,
+            ),
+            proto,
+        )
+    };
+    let mut yielded = Value::NIL;
+    assert_eq!(
+        elara::elara_call(state, yield_closure, null(), 0, &mut yielded),
+        FfiStatus::Yield
+    );
+    assert_eq!(yielded.to_i64(), Some(123));
+    let root_fiber = elara::elara_current_fiber(state);
+    assert!(elara::elara_is_fiber(state, root_fiber));
+    let resume_value = elara::elara_val_int(state, 456);
+    let resume_args = [resume_value];
+    let mut resumed = Value::NIL;
+    assert_eq!(
+        elara::elara_resume(state, root_fiber, resume_args.as_ptr(), 1, &mut resumed,),
+        FfiStatus::Ok
+    );
+    assert_eq!(resumed.to_i64(), Some(456));
+    assert_eq!(
+        elara::elara_resume(state, root_fiber, null(), 0, &mut resumed),
+        FfiStatus::ErrRuntime
+    );
+    assert_eq!(
+        elara::elara_resume(state, Value::NIL, null(), 0, &mut resumed),
+        FfiStatus::ErrRuntime
+    );
+
     let content = [b'k'; 96];
     let rooted = elara::elara_val_string(state, content.as_ptr().cast(), content.len());
     elara::elara_gc_push_root(state, rooted);
@@ -594,6 +734,26 @@ fn ffi_eval_call_resume_and_parse_preserve_values_across_gc_roots() {
     elara::elara_gc_pop_roots(state, 1);
     elara::elara_gc_collect(state);
     assert!(elara::elara_get_bytes_allocated(state) < bytes_with_root);
+
+    let arg_text = CString::new("arg-one").unwrap();
+    let mut argv = [arg_text.as_ptr() as *mut c_char];
+    elara::elara_set_args(state, 1, argv.as_mut_ptr());
+    // SAFETY: `state` was returned by `elara_open` and remains open.
+    assert_eq!(
+        unsafe { (*state).args.clone() },
+        vec!["arg-one".to_string()]
+    );
+    let directory = CString::new("/tmp/elara-libs").unwrap();
+    assert_eq!(
+        elara::elara_add_module_search_dir(state, directory.as_ptr()),
+        FfiStatus::Ok
+    );
+    assert_eq!(
+        elara::elara_add_module_search_dir(state, null()),
+        FfiStatus::ErrModule
+    );
+    elara::elara_set_module_anchor(state, directory.as_ptr());
+    elara::elara_set_module_loader(state, None, null_mut());
     elara::elara_close(state);
 }
 

@@ -15,12 +15,23 @@ use crate::value::{
 };
 use crate::vm::{
     DebugState, ELARA_CAP_SAFE_DEFAULT, ELARA_CAP_STDIO, ELARA_CAP_SYS_ENV, ErrorState,
-    FiberStatus, ObjFiber, ObjNativeFn, PreludeContext, PreludeRuntime, RaisedError, Vm,
+    FiberStatus, ModuleCache, ObjFiber, ObjNativeFn, PreludeContext, PreludeRuntime, RaisedError,
+    SuspendedExecution, Vm,
 };
 
 pub type ElaraNativeFn = unsafe extern "C" fn(*mut ElaraState, *mut ElaraCallContext) -> FfiStatus;
 pub type ElaraFinalizer = unsafe extern "C" fn(*mut ElaraState, *mut c_void, usize);
 pub type ElaraTraceFn = unsafe extern "C" fn(*mut ElaraState, *mut c_void);
+pub type ElaraModuleLoaderFn = unsafe extern "C" fn(
+    *mut ElaraState,
+    *const c_char,
+    *mut *const u8,
+    *mut usize,
+    *mut bool,
+    *mut c_void,
+) -> FfiStatus;
+pub type ElaraNativeModuleOpenFn =
+    unsafe extern "C" fn(*mut ElaraState, *mut c_void, *mut Value) -> FfiStatus;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -263,6 +274,11 @@ pub struct ElaraState {
     native_descriptors: Vec<Box<FfiNativeData>>,
     pub gc: GcPersistent,
     userdatas: BTreeMap<usize, FfiUserdataInfo>,
+    pub module_cache: ModuleCache,
+    pub suspended: Option<SuspendedExecution>,
+    pub module_loader: Option<ElaraModuleLoaderFn>,
+    pub module_loader_ud: *mut c_void,
+    pub native_modules: BTreeMap<String, (ElaraNativeModuleOpenFn, *mut c_void)>,
 }
 
 impl ElaraState {
@@ -404,6 +420,14 @@ impl ElaraState {
         if let Some(error) = self.pending_error {
             roots.push(error);
         }
+        if let Some(suspended) = &self.suspended {
+            if let Some(header) = NonNull::new(suspended.closure.cast::<GcHeader>()) {
+                roots.push(Value::from_obj(header, ObjType::Closure));
+            }
+            roots.extend_from_slice(&suspended.regs);
+            roots.extend_from_slice(&suspended.varargs);
+        }
+        roots.extend(self.module_cache.gc_values());
         if !self.active_context.is_null() {
             // SAFETY: The active context lives for the enclosing native call.
             let context = unsafe { &*self.active_context };
@@ -429,6 +453,7 @@ impl ElaraState {
         all_roots.extend(fiber_roots.iter().copied());
         all_roots.extend(error_roots.iter().copied());
         all_roots.extend(host_roots.iter().copied());
+        all_roots.extend(self.module_cache.gc_values());
         let persistent = self.gc.clone();
         let mut context = GcContext::new(
             &mut self.alloc,
@@ -452,6 +477,16 @@ impl ElaraState {
         self.gc = exported;
         self.gc_color = self.gc.current_white;
         result
+    }
+
+    pub fn last_error_message(&self) -> String {
+        let bytes = if self.last_message.is_empty() {
+            &[][..]
+        } else {
+            let end = self.last_message.len().saturating_sub(1);
+            &self.last_message[..end]
+        };
+        String::from_utf8_lossy(bytes).into_owned()
     }
 
     #[must_use]
@@ -629,6 +664,11 @@ pub fn open_with_config_value(config: ElaraConfig) -> *mut ElaraState {
         native_descriptors: Vec::new(),
         gc: GcPersistent::new(config.pause_budget_us),
         userdatas: BTreeMap::new(),
+        module_cache: ModuleCache::new(config.capabilities),
+        suspended: None,
+        module_loader: None,
+        module_loader_ud: null_mut(),
+        native_modules: BTreeMap::new(),
     });
     let state = Box::into_raw(state);
     // SAFETY: `state` is a live ElaraState and its allocator holds the same ud

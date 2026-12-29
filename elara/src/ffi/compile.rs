@@ -1,0 +1,336 @@
+use core::ptr::NonNull;
+use core::slice;
+use std::ffi::CString;
+use std::path::PathBuf;
+
+use crate::compiler::bytecode::{
+    BytecodeConstant, BytecodeExportKind, BytecodeLineRun, BytecodeProto, BytecodeUpvalue,
+    encode_container, encode_module_payload, encode_module_tables,
+};
+use crate::compiler::{
+    CompileError, CompiledModule, ModuleInterface, ModuleLoader, ModuleSource, ModuleValueKind,
+    ObjProto, ProtoContext, compile_source_with_loader, emit_module_sequence,
+};
+use crate::ffi::state::ElaraState;
+use crate::status::ElaraStatus;
+use crate::value::{GcHeader, ObjString, ObjType, Value};
+use crate::vm::{ObjClosure, verify_and_decode};
+
+struct FfiCompileLoader {
+    state: *mut ElaraState,
+}
+
+fn loader_error(status: ElaraStatus, message: impl Into<String>) -> CompileError {
+    CompileError {
+        status,
+        message: message.into(),
+        line: 1,
+        column: 1,
+    }
+}
+
+fn bytecode_error(error: crate::compiler::bytecode::BytecodeError) -> CompileError {
+    CompileError {
+        status: ElaraStatus::ErrSyntax,
+        message: error.message,
+        line: 1,
+        column: 1,
+    }
+}
+
+fn verified_interface_to_module_interface(
+    verified: &crate::vm::verify::VerifiedBytecode,
+) -> ModuleInterface {
+    let mut interface = ModuleInterface::default();
+    for export in &verified.interface.exports {
+        match export.kind {
+            BytecodeExportKind::Value => {
+                interface
+                    .values
+                    .insert(export.name.clone(), ModuleValueKind::Let);
+            }
+            BytecodeExportKind::Type(_) => {
+                interface.exported_types.insert(export.name.clone());
+            }
+        }
+    }
+    interface
+}
+
+impl ModuleLoader for FfiCompileLoader {
+    fn load(&mut self, key: &str) -> Result<Option<ModuleSource>, CompileError> {
+        // SAFETY: The state pointer is valid for the duration of compilation.
+        let state = unsafe { &mut *self.state };
+        if state.native_modules.contains_key(key) {
+            return Ok(Some(ModuleSource::Native));
+        }
+        if let Some(callback) = state.module_loader {
+            let key_c = CString::new(key)
+                .map_err(|_| loader_error(ElaraStatus::ErrModule, "Invalid module specifier"))?;
+            let mut out_bytes: *const u8 = core::ptr::null();
+            let mut out_len = 0usize;
+            let mut out_is_bytecode = false;
+            // SAFETY: The callback and key pointer are valid for this call.
+            let status = unsafe {
+                callback(
+                    state as *mut ElaraState,
+                    key_c.as_ptr(),
+                    &mut out_bytes,
+                    &mut out_len,
+                    &mut out_is_bytecode,
+                    state.module_loader_ud,
+                )
+            };
+            let status: ElaraStatus = status.into();
+            if status == ElaraStatus::Ok {
+                if !out_bytes.is_null() && out_len > 0 {
+                    // SAFETY: The callback returned a readable buffer of `out_len` bytes.
+                    let bytes = unsafe { slice::from_raw_parts(out_bytes, out_len) }.to_vec();
+                    if out_is_bytecode {
+                        let verified = verify_and_decode(&bytes).map_err(|error| {
+                            loader_error(
+                                ElaraStatus::ErrVerify,
+                                format!("Verify error: {}", error.message),
+                            )
+                        })?;
+                        return Ok(Some(ModuleSource::Bytecode(
+                            verified_interface_to_module_interface(&verified),
+                        )));
+                    }
+                    let source = String::from_utf8_lossy(&bytes).into_owned();
+                    return Ok(Some(ModuleSource::Source(source)));
+                }
+            } else {
+                let message = state.last_error_message();
+                let message = if message.is_empty() {
+                    if status == ElaraStatus::ErrModule {
+                        format!("Module not found: '{key}'")
+                    } else {
+                        "Module loading failed".to_string()
+                    }
+                } else {
+                    message
+                };
+                return Err(loader_error(status, message));
+            }
+        }
+        if state.capabilities & crate::vm::ELARA_CAP_SYS_ENV != 0 {
+            for directory in &state.module_search_dirs {
+                let base = PathBuf::from(directory).join(key);
+                let candidates = [
+                    (base.with_extension("elac"), true),
+                    (base.with_extension("ela"), false),
+                    (base.join("init.elac"), true),
+                    (base.join("init.ela"), false),
+                ];
+                for (path, is_bytecode) in candidates {
+                    let Ok(bytes) = std::fs::read(&path) else {
+                        continue;
+                    };
+                    if is_bytecode {
+                        let verified = verify_and_decode(&bytes).map_err(|error| {
+                            loader_error(
+                                ElaraStatus::ErrVerify,
+                                format!("Verify error: {}", error.message),
+                            )
+                        })?;
+                        return Ok(Some(ModuleSource::Bytecode(
+                            verified_interface_to_module_interface(&verified),
+                        )));
+                    }
+                    return Ok(Some(ModuleSource::Source(
+                        String::from_utf8_lossy(&bytes).into_owned(),
+                    )));
+                }
+            }
+        }
+        Ok(None)
+    }
+}
+
+pub fn compile_source_to_proto(
+    state: &mut ElaraState,
+    name: &str,
+    source: &str,
+) -> Result<(CompiledModule, *mut ObjProto), CompileError> {
+    let loader_state = state as *mut ElaraState;
+    let mut loader = FfiCompileLoader {
+        state: loader_state,
+    };
+    let compiled = compile_source_with_loader(source, &mut loader)?;
+    let mut context = ProtoContext::new(
+        &mut state.alloc,
+        &mut state.all_objects,
+        &mut state.pool,
+        state.gc_color,
+    );
+    let proto = emit_module_sequence(&compiled, &mut context)?;
+    let source_name = {
+        let alloc = &mut *context.alloc;
+        let all_objects = &mut *context.all_objects;
+        let pool = &mut *context.pool;
+        pool.new_string(alloc, all_objects, context.gc_color, name.as_bytes())
+            .map(|string| string.as_ptr())
+    };
+    let Some(source_name) = source_name else {
+        return Err(CompileError {
+            status: ElaraStatus::ErrOom,
+            message: "Out of memory".to_string(),
+            line: 1,
+            column: 1,
+        });
+    };
+    // SAFETY: `proto` is a live prototype allocated by the context above.
+    unsafe {
+        (*proto).source_name = source_name;
+    }
+    Ok((compiled, proto))
+}
+
+pub(crate) fn encode_compiled_module(
+    compiled: &CompiledModule,
+    proto: *mut ObjProto,
+) -> Result<Vec<u8>, CompileError> {
+    let (types, interface) = encode_module_tables(&compiled.interface).map_err(bytecode_error)?;
+    // SAFETY: `proto` is a live prototype built for `compiled`.
+    let bytecode_proto = unsafe { proto_to_bytecode(proto)? };
+    let payload = encode_module_payload(&types, &interface, &bytecode_proto, false)
+        .map_err(bytecode_error)?;
+    Ok(encode_container(&payload, 0))
+}
+
+unsafe fn proto_to_bytecode(proto: *mut ObjProto) -> Result<BytecodeProto, CompileError> {
+    // SAFETY: Callers pass a live ObjProto pointer.
+    let proto = unsafe { &*proto };
+    let code = if proto.code.is_null() || proto.code_count == 0 {
+        Vec::new()
+    } else {
+        // SAFETY: `code` owns `code_count` Instruction slots.
+        unsafe { slice::from_raw_parts(proto.code, proto.code_count as usize) }
+            .iter()
+            .map(|instruction| instruction.0)
+            .collect()
+    };
+    let mut constants = Vec::with_capacity(proto.const_count as usize);
+    if !proto.constants.is_null() {
+        for index in 0..proto.const_count as usize {
+            // SAFETY: `index < const_count` and constants owns that many values.
+            let value = unsafe { *proto.constants.add(index) };
+            constants.push(proto_constant(value)?);
+        }
+    }
+    let mut upvalues = Vec::with_capacity(proto.upvalue_count as usize);
+    if !proto.upvalues.is_null() {
+        for index in 0..proto.upvalue_count as usize {
+            // SAFETY: `index < upvalue_count` and upvalues owns that many descriptors.
+            let descriptor = unsafe { *proto.upvalues.add(index) };
+            upvalues.push(BytecodeUpvalue {
+                index: descriptor.index,
+                is_local: descriptor.is_local,
+                is_const: descriptor.is_const,
+                reserved: descriptor.reserved,
+            });
+        }
+    }
+    let mut line_runs = Vec::with_capacity(proto.line_run_count as usize);
+    if !proto.line_runs.is_null() {
+        for index in 0..proto.line_run_count as usize {
+            // SAFETY: `index < line_run_count` and line_runs owns that many runs.
+            let run = unsafe { *proto.line_runs.add(index) };
+            line_runs.push(BytecodeLineRun {
+                line: run.line,
+                count: run.count,
+            });
+        }
+    }
+    let mut children = Vec::with_capacity(proto.proto_count as usize);
+    if !proto.protos.is_null() {
+        for index in 0..proto.proto_count as usize {
+            // SAFETY: `index < proto_count` and protos owns that many pointers.
+            let child = unsafe { *proto.protos.add(index) };
+            // SAFETY: Child prototypes are live ObjProto objects.
+            children.push(unsafe { proto_to_bytecode(child)? });
+        }
+    }
+    Ok(BytecodeProto {
+        source_name: proto_string(proto.source_name),
+        name: proto_string(proto.name),
+        num_params: proto.num_params,
+        is_vararg: proto.is_vararg,
+        max_stack_size: proto.max_stack_size,
+        flags: proto.flags,
+        code,
+        constants,
+        upvalues,
+        line_runs,
+        children,
+    })
+}
+
+fn proto_string(pointer: *mut ObjString) -> String {
+    if pointer.is_null() {
+        return String::new();
+    }
+    // SAFETY: A non-null prototype name points to a live ObjString.
+    let bytes = unsafe { (*pointer).as_bytes() };
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+fn proto_constant(value: Value) -> Result<BytecodeConstant, CompileError> {
+    if value.is_nil() {
+        return Ok(BytecodeConstant::Nil);
+    }
+    if value.is_bool() {
+        return Ok(BytecodeConstant::Bool(value.as_bool()));
+    }
+    if let Some(integer) = value.to_i64() {
+        return Ok(BytecodeConstant::Int(integer));
+    }
+    if value.is_float() {
+        return Ok(BytecodeConstant::Float(value.as_f64()));
+    }
+    if value.is_obj_type(ObjType::String) {
+        return Ok(BytecodeConstant::String(proto_string(
+            value.as_obj().cast::<ObjString>(),
+        )));
+    }
+    Err(loader_error(
+        ElaraStatus::ErrSyntax,
+        "Unsupported constant in compiled prototype",
+    ))
+}
+
+pub(crate) fn closure_from_proto(
+    state: &mut ElaraState,
+    proto: *mut ObjProto,
+) -> Result<Value, CompileError> {
+    // SAFETY: `proto` is a live ObjProto pointer.
+    let Some(closure) = (unsafe {
+        ObjClosure::allocate(
+            &mut state.alloc,
+            &mut state.all_objects,
+            state.gc_color,
+            proto,
+        )
+    }) else {
+        return Err(CompileError {
+            status: ElaraStatus::ErrOom,
+            message: "Out of memory".to_string(),
+            line: 1,
+            column: 1,
+        });
+    };
+    Ok(Value::from_obj(
+        NonNull::new(closure.cast::<GcHeader>()).expect("non-null"),
+        ObjType::Closure,
+    ))
+}
+
+pub fn compile_loaded_closure(
+    state: &mut ElaraState,
+    name: &str,
+    source: &str,
+) -> Result<Value, CompileError> {
+    let (_compiled, proto) = compile_source_to_proto(state, name, source)?;
+    closure_from_proto(state, proto)
+}
