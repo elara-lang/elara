@@ -9,6 +9,8 @@ pub type ElaraAllocFn = unsafe extern "C" fn(
     new_size: usize,
 ) -> *mut c_void;
 
+pub type EmergencyGcFn = unsafe fn(ud: *mut c_void);
+
 /// # Safety
 ///
 /// `ptr` must be null or have been allocated by this allocator with `old_size` bytes.
@@ -52,6 +54,9 @@ pub struct GcAllocator {
     pub alloc_ud: *mut c_void,
     pub bytes_allocated: usize,
     pub mem_limit_bytes: usize,
+    pub emergency_gc: Option<EmergencyGcFn>,
+    pub emergency_gc_ud: *mut c_void,
+    pub emergency_active: bool,
 }
 
 impl Default for GcAllocator {
@@ -68,6 +73,9 @@ impl GcAllocator {
             alloc_ud: core::ptr::null_mut(),
             bytes_allocated: 0,
             mem_limit_bytes: 0,
+            emergency_gc: None,
+            emergency_gc_ud: core::ptr::null_mut(),
+            emergency_active: false,
         }
     }
 
@@ -82,10 +90,31 @@ impl GcAllocator {
             alloc_ud,
             bytes_allocated: 0,
             mem_limit_bytes,
+            emergency_gc: None,
+            emergency_gc_ud: core::ptr::null_mut(),
+            emergency_active: false,
         }
     }
 
-    pub fn alloc_bytes(&mut self, size: usize) -> Option<NonNull<u8>> {
+    pub fn set_emergency_gc(&mut self, hook: Option<EmergencyGcFn>, ud: *mut c_void) {
+        self.emergency_gc = hook;
+        self.emergency_gc_ud = ud;
+    }
+
+    fn run_emergency_gc(&mut self) {
+        let Some(hook) = self.emergency_gc else {
+            return;
+        };
+        if self.emergency_active {
+            return;
+        }
+        self.emergency_active = true;
+        // SAFETY: The host hook is called once per allocation retry attempt.
+        unsafe { hook(self.emergency_gc_ud) };
+        self.emergency_active = false;
+    }
+
+    fn alloc_raw(&mut self, size: usize) -> Option<NonNull<u8>> {
         if size == 0 {
             return NonNull::new(core::ptr::dangling_mut::<u8>());
         }
@@ -105,10 +134,18 @@ impl GcAllocator {
         Some(ptr)
     }
 
-    /// # Safety
-    ///
-    /// `ptr` must be null or have been allocated by this allocator with `old_size` bytes.
-    pub unsafe fn realloc_bytes(
+    pub fn alloc_bytes(&mut self, size: usize) -> Option<NonNull<u8>> {
+        if let Some(ptr) = self.alloc_raw(size) {
+            return Some(ptr);
+        }
+        if self.emergency_gc.is_none() || self.emergency_active {
+            return None;
+        }
+        self.run_emergency_gc();
+        self.alloc_raw(size)
+    }
+
+    unsafe fn realloc_raw(
         &mut self,
         ptr: *mut u8,
         old_size: usize,
@@ -120,7 +157,7 @@ impl GcAllocator {
             return NonNull::new(core::ptr::dangling_mut::<u8>());
         }
         if ptr.is_null() || old_size == 0 {
-            return self.alloc_bytes(new_size);
+            return self.alloc_raw(new_size);
         }
 
         if new_size > old_size {
@@ -145,6 +182,48 @@ impl GcAllocator {
             self.bytes_allocated = self.bytes_allocated.saturating_sub(old_size - new_size);
         }
         Some(new_ptr)
+    }
+
+    /// # Safety
+    ///
+    /// `ptr` must be null or have been allocated by this allocator with `old_size` bytes.
+    pub unsafe fn realloc_bytes(
+        &mut self,
+        ptr: *mut u8,
+        old_size: usize,
+        new_size: usize,
+    ) -> Option<NonNull<u8>> {
+        // SAFETY: Caller guarantees `ptr` was allocated with `old_size`.
+        if let Some(new_ptr) = unsafe { self.realloc_raw(ptr, old_size, new_size) } {
+            return Some(new_ptr);
+        }
+        if self.emergency_gc.is_none() || self.emergency_active {
+            return None;
+        }
+        self.run_emergency_gc();
+        // SAFETY: Caller guarantees `ptr` was allocated with `old_size`.
+        unsafe { self.realloc_raw(ptr, old_size, new_size) }
+    }
+
+    /// # Safety
+    ///
+    /// `ptr` must be null or have been allocated by this allocator with `old_size` bytes.
+    pub unsafe fn realloc(
+        &mut self,
+        ptr: *mut u8,
+        old_size: usize,
+        new_size: usize,
+    ) -> Option<NonNull<u8>> {
+        // SAFETY: Caller guarantees `ptr` was allocated with `old_size`.
+        unsafe { self.realloc_bytes(ptr, old_size, new_size) }
+    }
+
+    /// # Safety
+    ///
+    /// `ptr` must have been allocated by this allocator with `old_size` bytes.
+    pub unsafe fn free(&mut self, ptr: *mut u8, old_size: usize) {
+        // SAFETY: Caller guarantees `ptr` was allocated with `old_size`.
+        unsafe { self.free_bytes(ptr, old_size) };
     }
 
     /// # Safety
