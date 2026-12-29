@@ -172,9 +172,56 @@ fn resolve_call_args(
 }
 
 impl<'a> Vm<'a> {
+    #[must_use]
+    pub fn capture_trace_frames(&self) -> Vec<crate::vm::CapturedTraceFrame> {
+        let mut frames = Vec::with_capacity(self.frames.len());
+        for frame in &self.frames {
+            let proto = if frame.closure.is_null() {
+                core::ptr::null_mut()
+            } else {
+                // SAFETY: Active frames own a live closure and prototype.
+                unsafe { (*frame.closure).proto }
+            };
+            let source_name = if proto.is_null() {
+                core::ptr::null_mut()
+            } else {
+                // SAFETY: `proto` is a live ObjProto.
+                unsafe { (*proto).source_name }
+            };
+            let fn_name = if proto.is_null() {
+                b"<anonymous>".to_vec()
+            } else {
+                // SAFETY: `proto` is a live ObjProto.
+                let name = unsafe { (*proto).name };
+                if name.is_null() {
+                    b"<anonymous>".to_vec()
+                } else {
+                    // SAFETY: Non-null prototype names point to live ObjString objects.
+                    unsafe { (*name).as_bytes().to_vec() }
+                }
+            };
+            let line = if proto.is_null() {
+                0
+            } else {
+                // SAFETY: `proto` is a live ObjProto.
+                unsafe { (*proto).get_line(frame.pc as u32) }
+            };
+            frames.push(crate::vm::CapturedTraceFrame {
+                source_name,
+                fn_name,
+                is_native: false,
+                omitted_tail_calls: 0,
+                line,
+                pc: frame.pc as u32,
+            });
+        }
+        frames
+    }
+
     pub fn execute(&mut self, callee: Value, args: &[Value]) -> Result<Value, RaisedError> {
         self.suspended_execution = None;
         self.last_yield_dest = None;
+        self.last_error_trace.clear();
         self.call_value(callee, args)
     }
 
@@ -185,6 +232,7 @@ impl<'a> Vm<'a> {
     ) -> Result<Value, RaisedError> {
         self.suspended_execution = None;
         self.last_yield_dest = None;
+        self.last_error_trace.clear();
         let closure = suspended.closure;
         if closure.is_null() {
             return Err(RaisedError::runtime(
@@ -382,6 +430,12 @@ impl<'a> Vm<'a> {
                     next_pc: pc + 1,
                     resume_reg,
                 });
+            }
+            if let Err(error) = &result
+                && error.status != ElaraStatus::Yield
+                && self.last_error_trace.is_empty()
+            {
+                self.last_error_trace = self.capture_trace_frames();
             }
             self.close_frame_upvalues(frame_id);
             self.iterators.retain(|(frame, _), _| *frame != frame_id);

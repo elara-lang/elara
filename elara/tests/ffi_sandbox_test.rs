@@ -3,10 +3,17 @@ use core::ptr::{NonNull, null, null_mut};
 use std::ffi::CString;
 use std::mem::size_of;
 use std::process::Command;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
-use elara::compiler::{Instruction, OP_LOADI, OP_RETURN, OP_YIELD, ProtoBuilder, ProtoContext};
-use elara::ffi::{ElaraCallContext, ElaraConfig, ElaraState, ElaraUserdataDesc, FfiStatus};
+use elara::compiler::{
+    Instruction, OP_CALL, OP_LOADI, OP_LOADNIL, OP_RETURN, OP_YIELD, ProtoBuilder, ProtoContext,
+};
+use elara::ffi::{
+    ELARA_HOOK_CALL, ELARA_HOOK_COUNT, ELARA_HOOK_LINE, ELARA_HOOK_RET, ElaraCallContext,
+    ElaraConfig, ElaraDebugEvent, ElaraFrameInfo, ElaraState, ElaraTraceEntry, ElaraUserdataDesc,
+    FfiStatus,
+};
 use elara::gc::default_alloc_fn;
 use elara::status::ElaraStatus;
 use elara::value::{GcHeader, ObjString, ObjType, Value};
@@ -754,6 +761,312 @@ fn ffi_eval_call_resume_and_parse_preserve_values_across_gc_roots() {
     );
     elara::elara_set_module_anchor(state, directory.as_ptr());
     elara::elara_set_module_loader(state, None, null_mut());
+    elara::elara_close(state);
+}
+
+static HOOK_CALLS: AtomicUsize = AtomicUsize::new(0);
+static HOOK_LINES: AtomicUsize = AtomicUsize::new(0);
+static HOOK_RETS: AtomicUsize = AtomicUsize::new(0);
+static HOOK_COUNTS: AtomicUsize = AtomicUsize::new(0);
+static HOOK_UD: AtomicUsize = AtomicUsize::new(0);
+static HOOK_FRAME_OK: AtomicBool = AtomicBool::new(false);
+static HOOK_FRAME_LINE: AtomicUsize = AtomicUsize::new(0);
+static HOOK_NUM_PARAMS: AtomicUsize = AtomicUsize::new(0);
+static HOOK_NUM_LOCALS: AtomicUsize = AtomicUsize::new(0);
+static HOOK_SOURCE_OK: AtomicBool = AtomicBool::new(false);
+static HOOK_LOCAL_OK: AtomicBool = AtomicBool::new(false);
+static HOOK_INITIAL_LOCAL: AtomicU64 = AtomicU64::new(0);
+static HOOK_DAP_JSON: Mutex<String> = Mutex::new(String::new());
+
+unsafe extern "C" fn debug_hook(
+    state: *mut ElaraState,
+    event: *const ElaraDebugEvent,
+    ud: *mut c_void,
+) {
+    // SAFETY: The VM passes a valid event pointer.
+    let event = unsafe { &*event };
+    HOOK_UD.store(ud as usize, Ordering::SeqCst);
+    match event.event {
+        ELARA_HOOK_CALL => {
+            HOOK_CALLS.fetch_add(1, Ordering::SeqCst);
+        }
+        ELARA_HOOK_LINE => {
+            HOOK_LINES.fetch_add(1, Ordering::SeqCst);
+        }
+        ELARA_HOOK_RET => {
+            HOOK_RETS.fetch_add(1, Ordering::SeqCst);
+        }
+        ELARA_HOOK_COUNT => {
+            HOOK_COUNTS.fetch_add(1, Ordering::SeqCst);
+        }
+        _ => {}
+    }
+    if event.event == ELARA_HOOK_CALL || event.event == ELARA_HOOK_LINE {
+        let mut frame = ElaraFrameInfo {
+            source_name: null(),
+            line: 0,
+            num_params: 0,
+            num_locals: 0,
+            is_tail_call: 0,
+            is_native: 0,
+        };
+        if elara::elara_debug_get_frame(state, 0, &mut frame) {
+            HOOK_FRAME_OK.store(true, Ordering::SeqCst);
+            HOOK_FRAME_LINE.store(frame.line as usize, Ordering::SeqCst);
+            HOOK_NUM_PARAMS.store(frame.num_params as usize, Ordering::SeqCst);
+            HOOK_NUM_LOCALS.store(frame.num_locals as usize, Ordering::SeqCst);
+            if !frame.source_name.is_null() {
+                let source = unsafe { CStr::from_ptr(frame.source_name) };
+                HOOK_SOURCE_OK.store(source.to_bytes() == b"hook.ela", Ordering::SeqCst);
+            }
+        }
+        let mut local = Value::NIL;
+        if elara::elara_debug_get_local(state, 0, 0, &mut local) {
+            HOOK_LOCAL_OK.store(true, Ordering::SeqCst);
+            if event.event == ELARA_HOOK_CALL {
+                HOOK_INITIAL_LOCAL.store(local.0, Ordering::SeqCst);
+            }
+        }
+        let replacement = elara::elara_val_int(state, 42);
+        let _ = elara::elara_debug_set_local(state, 0, 0, replacement);
+        let mut buf: *mut u8 = null_mut();
+        let mut len = 0usize;
+        if elara::elara_get_dap_snapshot(state, &mut buf, &mut len) == FfiStatus::Ok
+            && !buf.is_null()
+        {
+            // SAFETY: The snapshot allocated `len` readable bytes.
+            let bytes = unsafe { core::slice::from_raw_parts(buf, len) };
+            if let Ok(mut json) = HOOK_DAP_JSON.lock() {
+                *json = String::from_utf8_lossy(bytes).into_owned();
+            }
+            elara::elara_free_buffer(state, buf, len);
+        }
+    }
+}
+
+#[test]
+fn ffi_error_trace_and_dap_snapshot_functions_return_expected_data() {
+    let state = elara::elara_open();
+    assert!(!state.is_null());
+
+    let hooked = {
+        // SAFETY: `state` was returned by `elara_open` and remains open.
+        let state_ref = unsafe { &mut *state };
+        let mut context = ProtoContext::new(
+            &mut state_ref.alloc,
+            &mut state_ref.all_objects,
+            &mut state_ref.pool,
+            state_ref.gc_color,
+        );
+        let mut builder = ProtoBuilder::new("hooked");
+        builder.source_name = "hook.ela".to_string();
+        builder.num_params = 1;
+        builder.max_stack_size = 8;
+        builder.emit(Instruction::make_abc(OP_RETURN, 0, 1, 0), 1);
+        let proto = builder.build(&mut context).expect("hook proto");
+        let closure = unsafe {
+            ObjClosure::allocate(
+                &mut state_ref.alloc,
+                &mut state_ref.all_objects,
+                state_ref.gc_color,
+                proto,
+            )
+        }
+        .expect("hook closure");
+        Value::from_obj(
+            NonNull::new(closure.cast::<GcHeader>()).unwrap(),
+            ObjType::Closure,
+        )
+    };
+    HOOK_CALLS.store(0, Ordering::SeqCst);
+    HOOK_LINES.store(0, Ordering::SeqCst);
+    HOOK_RETS.store(0, Ordering::SeqCst);
+    HOOK_COUNTS.store(0, Ordering::SeqCst);
+    HOOK_FRAME_OK.store(false, Ordering::SeqCst);
+    HOOK_SOURCE_OK.store(false, Ordering::SeqCst);
+    HOOK_LOCAL_OK.store(false, Ordering::SeqCst);
+    HOOK_INITIAL_LOCAL.store(0, Ordering::SeqCst);
+    if let Ok(mut json) = HOOK_DAP_JSON.lock() {
+        json.clear();
+    }
+    let sentinel = 0x5678usize as *mut c_void;
+    elara::elara_set_hook(
+        state,
+        Some(debug_hook),
+        sentinel,
+        ELARA_HOOK_CALL | ELARA_HOOK_RET | ELARA_HOOK_LINE | ELARA_HOOK_COUNT,
+        1,
+    );
+    let argument = elara::elara_val_int(state, 5);
+    let args = [argument];
+    let mut called = Value::NIL;
+    assert_eq!(
+        elara::elara_call(state, hooked, args.as_ptr(), 1, &mut called),
+        FfiStatus::Ok
+    );
+    assert_eq!(called.to_i64(), Some(42));
+    assert!(HOOK_CALLS.load(Ordering::SeqCst) > 0);
+    assert!(HOOK_LINES.load(Ordering::SeqCst) > 0);
+    assert!(HOOK_RETS.load(Ordering::SeqCst) > 0);
+    assert!(HOOK_COUNTS.load(Ordering::SeqCst) > 0);
+    assert_eq!(HOOK_UD.load(Ordering::SeqCst), sentinel as usize);
+    assert!(HOOK_FRAME_OK.load(Ordering::SeqCst));
+    assert!(HOOK_SOURCE_OK.load(Ordering::SeqCst));
+    assert_eq!(HOOK_NUM_PARAMS.load(Ordering::SeqCst), 1);
+    assert_eq!(HOOK_NUM_LOCALS.load(Ordering::SeqCst), 8);
+    assert!(HOOK_LOCAL_OK.load(Ordering::SeqCst));
+    assert_eq!(HOOK_INITIAL_LOCAL.load(Ordering::SeqCst), argument.0);
+    let dap = HOOK_DAP_JSON.lock().unwrap().clone();
+    assert!(dap.contains("\"stackFrames\""));
+    assert!(dap.contains("\"scopes\""));
+    assert!(dap.contains("\"hooked\""));
+    assert!(dap.contains("hook.ela"));
+    assert!(dap.contains("\"R0\""));
+    assert!(dap.contains("\"42\""));
+
+    elara::elara_set_hook(state, None, null_mut(), 0, 0);
+    HOOK_CALLS.store(0, Ordering::SeqCst);
+    HOOK_LINES.store(0, Ordering::SeqCst);
+    HOOK_RETS.store(0, Ordering::SeqCst);
+    let mut called_again = Value::NIL;
+    assert_eq!(
+        elara::elara_call(state, hooked, args.as_ptr(), 1, &mut called_again),
+        FfiStatus::Ok
+    );
+    assert_eq!(called_again.to_i64(), Some(5));
+    assert_eq!(HOOK_CALLS.load(Ordering::SeqCst), 0);
+    assert_eq!(HOOK_LINES.load(Ordering::SeqCst), 0);
+
+    elara::elara_set_profiler(state, true);
+    // SAFETY: `state` was returned by `elara_open` and remains open.
+    assert!(unsafe { (*state).debug.profiler_enabled });
+    let mut profiled = Value::NIL;
+    assert_eq!(
+        elara::elara_call(state, hooked, args.as_ptr(), 1, &mut profiled),
+        FfiStatus::Ok
+    );
+    let profiled_state = unsafe { &*state };
+    assert!(
+        profiled_state
+            .debug
+            .fn_counters
+            .iter()
+            .any(|counter| counter.calls > 0)
+    );
+    elara::elara_set_profiler(state, false);
+    assert!(!unsafe { (*state).debug.profiler_enabled });
+
+    let failing = {
+        // SAFETY: `state` was returned by `elara_open` and remains open.
+        let state_ref = unsafe { &mut *state };
+        let mut context = ProtoContext::new(
+            &mut state_ref.alloc,
+            &mut state_ref.all_objects,
+            &mut state_ref.pool,
+            state_ref.gc_color,
+        );
+        let mut builder = ProtoBuilder::new("fail_fn");
+        builder.source_name = "trace.ela".to_string();
+        builder.max_stack_size = 4;
+        builder.emit(Instruction::make_abc(OP_LOADNIL, 0, 1, 0), 1);
+        builder.emit(Instruction::make_abc(OP_CALL, 0, 1, 0), 2);
+        builder.emit(Instruction::make_abc(OP_RETURN, 0, 0, 0), 3);
+        let proto = builder.build(&mut context).expect("failing proto");
+        let closure = unsafe {
+            ObjClosure::allocate(
+                &mut state_ref.alloc,
+                &mut state_ref.all_objects,
+                state_ref.gc_color,
+                proto,
+            )
+        }
+        .expect("failing closure");
+        Value::from_obj(
+            NonNull::new(closure.cast::<GcHeader>()).unwrap(),
+            ObjType::Closure,
+        )
+    };
+    let mut failed = Value::NIL;
+    assert_eq!(
+        elara::elara_call(state, failing, null(), 0, &mut failed),
+        FfiStatus::ErrRuntime
+    );
+    assert_eq!(elara::elara_last_status(state), FfiStatus::ErrRuntime);
+    let last_error = unsafe { CStr::from_ptr(elara::elara_last_error(state)) };
+    assert!(
+        last_error
+            .to_string_lossy()
+            .contains("Attempt to call a non-function value")
+    );
+    let total = elara::elara_get_trace(state, null_mut(), 0);
+    assert!(total >= 1);
+    let empty_entry = ElaraTraceEntry {
+        source_name: null(),
+        fn_name: null(),
+        line: 0,
+        pc: 0,
+        is_native: 0,
+        omitted_tail_calls: 0,
+    };
+    let mut entries = [empty_entry; 4];
+    let returned = elara::elara_get_trace(state, entries.as_mut_ptr(), entries.len() as u16);
+    assert_eq!(returned, total);
+    let source = unsafe { CStr::from_ptr(entries[0].source_name) };
+    let function = unsafe { CStr::from_ptr(entries[0].fn_name) };
+    assert_eq!(source.to_bytes(), b"trace.ela");
+    assert_eq!(function.to_bytes(), b"fail_fn");
+    assert_eq!(entries[0].line, 2);
+    assert_eq!(entries[0].is_native, 0);
+    assert_eq!(
+        elara::elara_get_trace(state, entries.as_mut_ptr(), 0),
+        total
+    );
+
+    let mut snapshot_buf: *mut u8 = null_mut();
+    let mut snapshot_len = 0usize;
+    assert_eq!(
+        elara::elara_get_dap_snapshot(state, &mut snapshot_buf, &mut snapshot_len),
+        FfiStatus::Ok
+    );
+    assert!(!snapshot_buf.is_null());
+    let snapshot = unsafe { core::slice::from_raw_parts(snapshot_buf, snapshot_len) };
+    let snapshot_text = String::from_utf8_lossy(snapshot);
+    assert!(snapshot_text.contains("\"stackFrames\""));
+    assert!(snapshot_text.contains("\"scopes\""));
+    let bytes_before_free = elara::elara_get_bytes_allocated(state);
+    elara::elara_free_buffer(state, snapshot_buf, snapshot_len);
+    assert!(elara::elara_get_bytes_allocated(state) < bytes_before_free);
+
+    let bad_name = CString::new("bad").unwrap();
+    let bad_source = CString::new("return 1\n").unwrap();
+    let mut bad_value = Value::NIL;
+    assert_eq!(
+        elara::elara_eval(
+            state,
+            bad_name.as_ptr(),
+            bad_source.as_ptr(),
+            &mut bad_value,
+        ),
+        FfiStatus::ErrSyntax
+    );
+    assert_eq!(elara::elara_last_status(state), FfiStatus::ErrSyntax);
+    let compile_error = unsafe { CStr::from_ptr(elara::elara_last_error(state)) };
+    assert!(
+        compile_error
+            .to_string_lossy()
+            .contains("return outside function")
+    );
+    assert_eq!(elara::elara_get_trace(state, null_mut(), 0), 0);
+
+    assert_eq!(elara::elara_last_status(null()), FfiStatus::Ok);
+    assert_eq!(
+        unsafe { CStr::from_ptr(elara::elara_last_error(null())) }.to_bytes(),
+        b""
+    );
+    assert_eq!(elara::elara_get_trace(null_mut(), null_mut(), 0), 0);
+    assert!(!elara::elara_debug_get_frame(state, 0, null_mut()));
+    assert!(!elara::elara_debug_get_local(state, 0, 0, null_mut()));
+    assert!(!elara::elara_debug_set_local(state, 0, 0, Value::NIL));
     elara::elara_close(state);
 }
 
