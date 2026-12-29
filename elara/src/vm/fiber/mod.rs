@@ -8,10 +8,12 @@ pub use runtime::{
     FiberContext, FiberInvoker, FiberResume, FiberRuntime, FiberStep, FiberStepInvoker,
 };
 
+use crate::compiler::Instruction;
 use crate::gc::GcAllocator;
 use crate::status::ElaraStatus;
 use crate::value::{GcHeader, ObjType, Value};
 
+use super::runtime::ObjClosure;
 use super::upvalue::ObjUpvalue;
 
 pub const ELARA_MIN_STACK_SLOTS: usize = 64;
@@ -35,8 +37,8 @@ pub enum FiberStatus {
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct CallFrame {
-    pub closure: *mut core::ffi::c_void,
-    pub pc: *const core::ffi::c_void,
+    pub closure: *mut ObjClosure,
+    pub pc: *const Instruction,
     pub base_idx: u32,
     pub func_idx: u32,
     pub num_results: u16,
@@ -56,6 +58,50 @@ impl CallFrame {
         flags: 0,
         reserved: [0; 3],
     };
+
+    #[must_use]
+    pub fn fixed_call(
+        func_idx: u32,
+        closure: *mut ObjClosure,
+        pc: *const Instruction,
+        num_results: u16,
+    ) -> Self {
+        Self {
+            closure,
+            pc,
+            base_idx: func_idx.saturating_add(1),
+            func_idx,
+            num_results,
+            vararg_count: 0,
+            flags: 0,
+            reserved: [0; 3],
+        }
+    }
+
+    pub fn variadic_call(
+        func_idx: u32,
+        num_args: u16,
+        num_params: u16,
+        closure: *mut ObjClosure,
+        pc: *const Instruction,
+        num_results: u16,
+    ) -> Result<Self, FiberError> {
+        if num_args < num_params {
+            return Err(FiberError::runtime(format!(
+                "Wrong number of arguments: expected at least {num_params}, got {num_args}"
+            )));
+        }
+        Ok(Self {
+            closure,
+            pc,
+            base_idx: func_idx.saturating_add(1),
+            func_idx,
+            num_results,
+            vararg_count: num_args - num_params,
+            flags: 0,
+            reserved: [0; 3],
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -263,6 +309,111 @@ impl ObjFiber {
         self.frames = new_frames;
         self.frame_capacity = u16::try_from(new_capacity).map_err(|_| FiberError::overflow())?;
         Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn push_fixed_call(
+        &mut self,
+        func_idx: u32,
+        num_args: u16,
+        num_params: u16,
+        max_stack: u16,
+        closure: *mut ObjClosure,
+        pc: *const Instruction,
+        num_results: u16,
+        alloc: &mut GcAllocator,
+    ) -> Result<CallFrame, FiberError> {
+        if num_args != num_params {
+            return Err(FiberError::runtime(format!(
+                "Wrong number of arguments: expected {num_params}, got {num_args}"
+            )));
+        }
+        self.push_call_window(
+            func_idx,
+            num_args,
+            max_stack,
+            closure,
+            pc,
+            num_results,
+            0,
+            alloc,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn push_variadic_call(
+        &mut self,
+        func_idx: u32,
+        num_args: u16,
+        num_params: u16,
+        max_stack: u16,
+        closure: *mut ObjClosure,
+        pc: *const Instruction,
+        num_results: u16,
+        alloc: &mut GcAllocator,
+    ) -> Result<CallFrame, FiberError> {
+        if num_args < num_params {
+            return Err(FiberError::runtime(format!(
+                "Wrong number of arguments: expected at least {num_params}, got {num_args}"
+            )));
+        }
+        self.push_call_window(
+            func_idx,
+            num_args,
+            max_stack,
+            closure,
+            pc,
+            num_results,
+            num_args - num_params,
+            alloc,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn push_call_window(
+        &mut self,
+        func_idx: u32,
+        num_args: u16,
+        max_stack: u16,
+        closure: *mut ObjClosure,
+        pc: *const Instruction,
+        num_results: u16,
+        vararg_count: u16,
+        alloc: &mut GcAllocator,
+    ) -> Result<CallFrame, FiberError> {
+        let base_idx = func_idx.checked_add(1).ok_or_else(FiberError::overflow)?;
+        let register_slots = usize::from(max_stack.max(num_args));
+        let needed = (base_idx as usize)
+            .checked_add(register_slots)
+            .ok_or_else(FiberError::overflow)?;
+        self.ensure_stack(needed, alloc)?;
+        let frame = CallFrame {
+            closure,
+            pc,
+            base_idx,
+            func_idx,
+            num_results,
+            vararg_count,
+            flags: 0,
+            reserved: [0; 3],
+        };
+        self.push_frame(frame, alloc)?;
+        Ok(frame)
+    }
+
+    #[must_use]
+    pub fn frame_base_ptr(&self, frame_index: usize) -> Option<*mut Value> {
+        if self.stack.is_null() || self.frames.is_null() || frame_index >= self.frame_count as usize
+        {
+            return None;
+        }
+        // SAFETY: `frame_index < frame_count` and frames owns initialized slots.
+        let frame = unsafe { &*self.frames.add(frame_index) };
+        if frame.base_idx >= self.stack_capacity {
+            return None;
+        }
+        // SAFETY: `base_idx < stack_capacity` and stack owns that many slots.
+        Some(unsafe { self.stack.add(frame.base_idx as usize) })
     }
 
     pub fn push_frame(
