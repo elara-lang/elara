@@ -2,6 +2,7 @@ use core::fmt;
 
 use crate::status::ElaraStatus;
 use crate::value::{MetamethodError, MetamethodInvoker, Value, close_value};
+use crate::vm::skips_defer_hooks;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum DeferEntry {
@@ -181,6 +182,10 @@ impl DeferRuntime {
         invoke: &mut DeferInvoker<'_>,
     ) -> Result<(), DeferFailure> {
         self.ensure_scope();
+        if skips_defer_hooks(failure.status) {
+            self.scopes.pop();
+            return Err(failure);
+        }
         self.drain_scopes_to(self.scopes.len() - 1, Some(failure), invoke)
     }
 
@@ -190,6 +195,13 @@ impl DeferRuntime {
         invoke: &mut DeferInvoker<'_>,
     ) -> Result<(), DeferFailure> {
         let base = self.frames.last().copied().unwrap_or(0);
+        if skips_defer_hooks(failure.status) {
+            self.scopes.truncate(base);
+            if !self.frames.is_empty() {
+                self.frames.pop();
+            }
+            return Err(failure);
+        }
         let result = self.drain_scopes_to(base, Some(failure), invoke);
         if !self.frames.is_empty() {
             self.frames.pop();
@@ -202,9 +214,22 @@ impl DeferRuntime {
         failure: DeferFailure,
         invoke: &mut DeferInvoker<'_>,
     ) -> Result<(), DeferFailure> {
+        if skips_defer_hooks(failure.status) {
+            self.scopes.clear();
+            self.frames.clear();
+            return Err(failure);
+        }
         let result = self.drain_scopes_to(0, Some(failure), invoke);
         self.frames.clear();
         result
+    }
+
+    pub fn unwind_to_host(
+        &mut self,
+        failure: DeferFailure,
+        invoke: &mut DeferInvoker<'_>,
+    ) -> Result<(), DeferFailure> {
+        self.unwind_all(failure, invoke)
     }
 
     pub fn exit_fiber(&mut self, invoke: &mut DeferInvoker<'_>) -> Result<(), DeferFailure> {
@@ -255,7 +280,7 @@ impl DeferRuntime {
                 DeferEntry::Close(value) => Self::close_hook(value, err, invoke),
             };
             if let Err(failure) = result {
-                let limit = matches!(failure.status, ElaraStatus::ErrGas | ElaraStatus::ErrOom);
+                let limit = skips_defer_hooks(failure.status);
                 running = Some(failure);
                 if limit {
                     return Err(running.expect("hook failure"));
