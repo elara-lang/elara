@@ -1,6 +1,10 @@
+mod runtime;
+
 use core::fmt;
 use core::mem::size_of;
 use core::ptr::NonNull;
+
+pub use runtime::{FiberContext, FiberInvoker, FiberResume, FiberRuntime};
 
 use crate::gc::GcAllocator;
 use crate::status::ElaraStatus;
@@ -52,6 +56,7 @@ impl CallFrame {
 pub struct FiberError {
     pub status: ElaraStatus,
     pub message: String,
+    pub payload: Value,
 }
 
 impl FiberError {
@@ -59,6 +64,7 @@ impl FiberError {
         Self {
             status: ElaraStatus::ErrRuntime,
             message: message.into(),
+            payload: Value::NIL,
         }
     }
 
@@ -70,6 +76,7 @@ impl FiberError {
         Self {
             status: ElaraStatus::ErrOom,
             message: "Out of memory".to_string(),
+            payload: Value::NIL,
         }
     }
 }
