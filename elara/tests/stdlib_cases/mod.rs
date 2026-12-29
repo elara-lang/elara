@@ -8,6 +8,7 @@ pub mod bit_ops;
 pub mod bit_rotations;
 pub mod bit_shifts;
 pub mod conversions;
+pub mod fiber_module;
 pub mod math_constants;
 pub mod math_minmax;
 pub mod math_random;
