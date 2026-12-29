@@ -16,7 +16,7 @@ fn string_bytes(pointer: *mut ObjString) -> Vec<u8> {
     unsafe { (*pointer).as_bytes().to_vec() }
 }
 
-fn cleanup_proto_objects(
+pub(super) fn cleanup_proto_objects(
     alloc: &mut GcAllocator,
     all_objects: *mut GcHeader,
     pool: &mut InternPool,
