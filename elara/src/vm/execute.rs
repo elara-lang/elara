@@ -229,6 +229,7 @@ impl<'a> Vm<'a> {
         self.open_top = 0;
         let mut current_closure = closure;
         let mut current_args = args.to_vec();
+        let mut is_tail_call = false;
         let outcome = loop {
             if self.frames.len() >= ELARA_MAX_CALL_DEPTH {
                 break Err(self.runtime_error("Fiber stack overflow"));
@@ -275,6 +276,7 @@ impl<'a> Vm<'a> {
                 open_top: frame_open_top,
                 pc: 0,
                 line: 0,
+                is_tail_call,
             });
             self.max_frame_depth = self.max_frame_depth.max(self.frames.len());
             self.debug.last_line = 0;
@@ -298,6 +300,7 @@ impl<'a> Vm<'a> {
                     if callee.obj_type() == Some(ObjType::Closure) {
                         current_closure = callee.as_obj().cast::<ObjClosure>();
                         current_args = args;
+                        is_tail_call = true;
                         continue;
                     }
                     break self.call_value(callee, &args);
@@ -351,11 +354,13 @@ impl<'a> Vm<'a> {
             } else {
                 0
             };
-            if debug_active {
-                if let Some(frame) = self.frames.last_mut() {
-                    frame.pc = pc;
+            if let Some(frame) = self.frames.last_mut() {
+                frame.pc = pc;
+                if debug_active {
                     frame.line = line;
                 }
+            }
+            if debug_active {
                 self.fire_line_hook(proto, line, pc);
                 self.fire_count_hook(proto, line, pc);
             }

@@ -97,6 +97,7 @@ pub(super) struct ActiveFrame {
     pub open_top: usize,
     pub pc: usize,
     pub line: u32,
+    pub is_tail_call: bool,
 }
 
 pub struct Vm<'a> {
