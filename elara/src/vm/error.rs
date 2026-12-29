@@ -30,6 +30,29 @@ impl TraceEntry {
     };
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RaisedError {
+    pub status: ElaraStatus,
+    pub message: &'static str,
+    pub payload: Value,
+}
+
+impl RaisedError {
+    #[must_use]
+    pub const fn runtime(message: &'static str, payload: Value) -> Self {
+        Self {
+            status: ElaraStatus::ErrRuntime,
+            message,
+            payload,
+        }
+    }
+
+    #[must_use]
+    pub const fn payload(payload: Value) -> Self {
+        Self::runtime("", payload)
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct ErrorFrame<'a> {
     pub source_name: *mut ObjString,
@@ -135,6 +158,10 @@ impl ErrorState {
     pub fn record_oom(&mut self, frames: &[ErrorFrame<'_>]) {
         let message = self.out_of_memory_value();
         self.record_error(ElaraStatus::ErrOom, message, frames);
+    }
+
+    pub fn record_raised(&mut self, error: RaisedError, frames: &[ErrorFrame<'_>]) {
+        self.record_error(error.status, error.payload, frames);
     }
 
     #[must_use]
