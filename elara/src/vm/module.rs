@@ -135,6 +135,14 @@ impl ModuleCache {
         self.load_module(specifier, loader)
     }
 
+    pub fn op_import_key(
+        &mut self,
+        key: &str,
+        loader: &mut dyn RuntimeModuleLoader,
+    ) -> Result<Value, ModuleError> {
+        self.load_module_key(key, loader)
+    }
+
     pub fn intrinsic_module(&mut self, key: &str) -> Result<Value, ModuleError> {
         let key = normalize_module_key(key);
         if !is_intrinsic_module(&key) {
@@ -149,6 +157,15 @@ impl ModuleCache {
         loader: &mut dyn RuntimeModuleLoader,
     ) -> Result<Value, ModuleError> {
         let key = normalize_module_key(specifier);
+        self.load_module_key(&key, loader)
+    }
+
+    pub(crate) fn load_module_key(
+        &mut self,
+        key: &str,
+        loader: &mut dyn RuntimeModuleLoader,
+    ) -> Result<Value, ModuleError> {
+        let key = key.to_string();
         if let Some(entry) = self.entries.get(&key).copied() {
             if entry == MODULE_LOADING_SENTINEL_VALUE {
                 return Err(ModuleError::module(format!(
@@ -192,7 +209,7 @@ impl ModuleCache {
         loader: &mut dyn RuntimeModuleLoader,
     ) -> Result<Value, ModuleError> {
         let key = normalize_module_key(specifier);
-        let exports = self.load_module(&key, loader)?;
+        let exports = self.load_module_key(&key, loader)?;
         match table_get_named(exports, name) {
             Ok(Some(value)) => Ok(value),
             Ok(None) => Err(ModuleError::module(format!(

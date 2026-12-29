@@ -248,11 +248,11 @@ impl<'a> Vm<'a> {
         let cache = &mut self.module_cache;
         let loader = self.module_loader.as_deref_mut();
         let result = match loader {
-            Some(loader) => cache.op_import(specifier, loader),
+            Some(loader) => cache.op_import_key(specifier, loader),
             None => {
                 let mut fallback =
                     |key: &str, _: &mut ModuleCache| Err(ModuleError::not_found(key));
-                cache.op_import(specifier, &mut fallback)
+                cache.op_import_key(specifier, &mut fallback)
             }
         };
         result.map_err(|error| RaisedError::at(error.status, error.message, Value::NIL))

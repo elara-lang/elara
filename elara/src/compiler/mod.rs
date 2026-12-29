@@ -82,8 +82,9 @@ pub use ir::{
 };
 pub use iterable::{IterableError, IterableItem, IterableIterator, IterableValue};
 pub use loader::{
-    INTRINSIC_MODULE_NAMES, MemoryModuleLoader, ModuleLoader, ModuleSource, infer_import_alias,
-    is_intrinsic_module, is_valid_identifier, normalize_module_key,
+    INTRINSIC_MODULE_NAMES, MemoryModuleLoader, ModuleLoader, ModuleSource, ModuleSpecifier,
+    ModuleSpecifierError, classify_module_specifier, infer_import_alias, is_intrinsic_module,
+    is_valid_identifier, normalize_module_key, strip_module_suffix_once,
 };
 pub use matcher::{
     MatchArm, MatchRuntimeError, MatchSuccess, evaluate_match, evaluate_match_with_allocator,

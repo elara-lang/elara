@@ -1,5 +1,5 @@
 use std::ffi::CString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::ffi::compile::{compile_loaded_closure, validate_module_path};
 use crate::ffi::state::ElaraState;
@@ -20,6 +20,12 @@ impl RuntimeModuleLoader for FfiRuntimeLoader {
         let state = unsafe { &mut *self.state };
         state.load_runtime_module(key)
     }
+}
+
+fn candidate_path(base: &Path, suffix: &str) -> PathBuf {
+    let mut path = base.as_os_str().to_os_string();
+    path.push(suffix);
+    PathBuf::from(path)
 }
 
 fn module_error_payload_text(value: Value) -> String {
@@ -250,8 +256,8 @@ impl ElaraState {
             for directory in &self.module_search_dirs {
                 let base = PathBuf::from(directory).join(key);
                 let candidates = [
-                    (base.with_extension("elac"), true),
-                    (base.with_extension("ela"), false),
+                    (candidate_path(&base, ".elac"), true),
+                    (candidate_path(&base, ".ela"), false),
                     (base.join("init.elac"), true),
                     (base.join("init.ela"), false),
                 ];

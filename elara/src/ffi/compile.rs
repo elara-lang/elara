@@ -7,9 +7,12 @@ use crate::compiler::bytecode::{
     BytecodeConstant, BytecodeExportKind, BytecodeLineRun, BytecodeProto, BytecodeUpvalue,
     encode_container, encode_module_payload, encode_module_tables,
 };
+use std::path::Path;
+
 use crate::compiler::{
-    CompileError, CompiledModule, ModuleInterface, ModuleLoader, ModuleSource, ModuleValueKind,
-    ObjProto, ProtoContext, compile_source_with_loader, emit_module_sequence,
+    CompileError, CompiledModule, ModuleInterface, ModuleLoader, ModuleSource, ModuleSpecifier,
+    ModuleValueKind, ObjProto, ProtoContext, classify_module_specifier, compile_source_with_loader,
+    emit_module_sequence,
 };
 use crate::ffi::state::ElaraState;
 use crate::status::ElaraStatus;
@@ -21,30 +24,20 @@ struct FfiCompileLoader {
 }
 
 pub(crate) fn validate_module_path(specifier: &str) -> Result<(), (ElaraStatus, String)> {
-    if specifier.is_empty()
-        || specifier.contains('\\')
-        || specifier
-            .split('/')
-            .any(|segment| segment == "." || segment == "..")
-    {
-        return Err((
+    match classify_module_specifier(specifier) {
+        Ok(ModuleSpecifier::Logical(_)) => Ok(()),
+        Ok(ModuleSpecifier::Relative(_)) => Err((
             ElaraStatus::ErrModule,
-            "Module path traversal rejected".to_string(),
-        ));
+            "Relative import requires a file anchor".to_string(),
+        )),
+        Err(error) => Err((error.status, error.message)),
     }
-    if specifier.starts_with('/') {
-        return Err((
-            ElaraStatus::ErrModule,
-            format!("Module path is absolute: '{specifier}'"),
-        ));
-    }
-    if specifier.contains('\0') {
-        return Err((
-            ElaraStatus::ErrModule,
-            "Invalid module specifier".to_string(),
-        ));
-    }
-    Ok(())
+}
+
+fn candidate_path(base: &Path, suffix: &str) -> PathBuf {
+    let mut path = base.as_os_str().to_os_string();
+    path.push(suffix);
+    PathBuf::from(path)
 }
 
 fn loader_error(status: ElaraStatus, message: impl Into<String>) -> CompileError {
@@ -146,8 +139,8 @@ impl ModuleLoader for FfiCompileLoader {
             for directory in &state.module_search_dirs {
                 let base = PathBuf::from(directory).join(key);
                 let candidates = [
-                    (base.with_extension("elac"), true),
-                    (base.with_extension("ela"), false),
+                    (candidate_path(&base, ".elac"), true),
+                    (candidate_path(&base, ".ela"), false),
                     (base.join("init.elac"), true),
                     (base.join("init.ela"), false),
                 ];
