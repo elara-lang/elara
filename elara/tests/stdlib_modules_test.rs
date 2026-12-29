@@ -22,6 +22,16 @@ fn bit_functions_operate_on_full_64_bits_with_boxed_results() {
 }
 
 #[test]
+fn bit_shifts_mask_counts_and_distinguish_arithmetic_from_logical_right_shift() {
+    stdlib_cases::bit_shifts::bit_shifts_mask_counts_and_distinguish_arithmetic_from_logical_right_shift();
+}
+
+#[test]
+fn bit_rotations_counts_and_swap_bytes_match_defined_semantics() {
+    stdlib_cases::bit_rotations::bit_rotations_counts_and_swap_bytes_match_defined_semantics();
+}
+
+#[test]
 fn math_constants_match_defined_values_and_types() {
     stdlib_cases::math_constants::math_constants_match_defined_values_and_types();
 }

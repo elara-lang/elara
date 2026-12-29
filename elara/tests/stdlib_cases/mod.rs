@@ -4,6 +4,8 @@ pub mod array_methods;
 pub mod array_query;
 pub mod array_structural;
 pub mod bit_ops;
+pub mod bit_rotations;
+pub mod bit_shifts;
 pub mod conversions;
 pub mod math_constants;
 pub mod math_minmax;
