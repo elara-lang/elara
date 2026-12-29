@@ -558,3 +558,70 @@ impl ObjEnum {
         unsafe { core::slice::from_raw_parts_mut(self.fields_ptr().cast_mut(), count) }
     }
 }
+
+pub type UserdataFinalizer = unsafe fn(data: *mut u8, size: usize);
+pub type UserdataTrace = unsafe fn(data: *mut u8);
+
+#[derive(Clone, Copy, Default)]
+pub struct UserdataDescriptor {
+    pub type_tag: u32,
+    pub finalize: Option<UserdataFinalizer>,
+    pub trace: Option<UserdataTrace>,
+}
+
+#[repr(C, align(8))]
+pub struct ObjUserdata {
+    pub header: GcHeader,
+    pub descriptor: UserdataDescriptor,
+    pub payload: *mut u8,
+    pub size: usize,
+}
+
+impl ObjUserdata {
+    pub fn new(
+        alloc: &mut GcAllocator,
+        all_objects: &mut *mut GcHeader,
+        gc_color: u8,
+        size: usize,
+        descriptor: UserdataDescriptor,
+    ) -> Option<NonNull<Self>> {
+        let payload = if size == 0 {
+            core::ptr::null_mut()
+        } else {
+            let raw = alloc.alloc_bytes(size)?;
+            let pointer = raw.as_ptr().cast::<u8>();
+            // SAFETY: `pointer` owns `size` freshly allocated bytes.
+            unsafe { core::ptr::write_bytes(pointer, 0, size) };
+            pointer
+        };
+        let Some(raw) = alloc.alloc_bytes(size_of::<Self>()) else {
+            if !payload.is_null() {
+                // SAFETY: `payload` was allocated with `size` bytes above.
+                unsafe { alloc.free_bytes(payload, size) };
+            }
+            return None;
+        };
+        let pointer = raw.as_ptr().cast::<Self>();
+        // SAFETY: `raw` is an aligned allocation of `size_of::<Self>()` bytes.
+        unsafe {
+            pointer.write(Self {
+                header: GcHeader::new(ObjType::Userdata, gc_color),
+                descriptor,
+                payload,
+                size,
+            });
+            link_object(pointer.cast::<GcHeader>(), all_objects);
+            Some(NonNull::new_unchecked(pointer))
+        }
+    }
+
+    #[must_use]
+    pub const fn size(&self) -> usize {
+        self.size
+    }
+
+    #[must_use]
+    pub fn payload_ptr(&self) -> *mut u8 {
+        self.payload
+    }
+}

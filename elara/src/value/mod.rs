@@ -23,8 +23,8 @@ pub use nan::{
 };
 pub use objects::{
     ARRAY_FLAG_FROZEN, FieldDesc, MapEntry, ObjArray, ObjEnum, ObjEnumType, ObjStruct,
-    ObjStructType, ObjTable, ObjTuple, TABLE_FLAG_FROZEN, TABLE_FLAG_WEAK_K, TABLE_FLAG_WEAK_V,
-    TypeInfo, VariantDesc,
+    ObjStructType, ObjTable, ObjTuple, ObjUserdata, TABLE_FLAG_FROZEN, TABLE_FLAG_WEAK_K,
+    TABLE_FLAG_WEAK_V, TypeInfo, UserdataDescriptor, UserdataFinalizer, UserdataTrace, VariantDesc,
 };
 pub use operators::{
     OperatorContext, OperatorError, OperatorInvoker, binary_operator, ternary_operator,

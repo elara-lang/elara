@@ -35,3 +35,13 @@ fn incremental_gc_reclaims_unreachable_cycles_arrays_tables_structs_enums_and_st
 fn weak_tables_evict_white_keys_and_values_during_atomic_phase() {
     gc_cases::weak::weak_tables_evict_white_keys_and_values_during_atomic_phase();
 }
+
+#[test]
+fn gc_sweeps_long_and_interned_strings_from_unified_all_objects_and_clears_intern_pool() {
+    gc_cases::sweep::gc_sweeps_long_and_interned_strings_from_unified_all_objects_and_clears_intern_pool();
+}
+
+#[test]
+fn userdata_finalizers_run_once_before_free_during_sweep() {
+    gc_cases::sweep::userdata_finalizers_run_once_before_free_during_sweep();
+}

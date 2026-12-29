@@ -3,7 +3,7 @@ use core::mem::size_of;
 use elara::gc::GcAllocator;
 use elara::value::{
     GcHeader, InternPool, MapEntry, ObjArray, ObjBoxedI64, ObjString, ObjTable, ObjTuple, ObjType,
-    Value,
+    ObjUserdata, Value,
 };
 use elara::vm::{CallFrame, ObjClosure, ObjFiber, ObjUpvalue};
 
@@ -112,6 +112,13 @@ pub(super) fn cleanup_objects(
                 }
                 ObjType::Upvalue => {
                     alloc.free_bytes(current.cast::<u8>(), size_of::<ObjUpvalue>());
+                }
+                ObjType::Userdata => {
+                    let userdata = current.cast::<ObjUserdata>();
+                    if !(*userdata).payload.is_null() && (*userdata).size > 0 {
+                        alloc.free_bytes((*userdata).payload, (*userdata).size);
+                    }
+                    alloc.free_bytes(current.cast::<u8>(), size_of::<ObjUserdata>());
                 }
                 _ => {}
             }

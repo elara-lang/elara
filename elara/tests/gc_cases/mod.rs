@@ -5,4 +5,5 @@ pub mod oom;
 pub mod reclaim;
 pub mod step;
 mod support;
+pub mod sweep;
 pub mod weak;
