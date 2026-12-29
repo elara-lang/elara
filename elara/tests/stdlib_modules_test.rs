@@ -32,6 +32,11 @@ fn bit_rotations_counts_and_swap_bytes_match_defined_semantics() {
 }
 
 #[test]
+fn bit_functions_reject_float_and_report_exact_errors() {
+    stdlib_cases::bit_errors::bit_functions_reject_float_and_report_exact_errors();
+}
+
+#[test]
 fn math_constants_match_defined_values_and_types() {
     stdlib_cases::math_constants::math_constants_match_defined_values_and_types();
 }

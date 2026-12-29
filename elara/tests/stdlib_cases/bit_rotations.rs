@@ -118,6 +118,91 @@ pub fn bit_rotations_counts_and_swap_bytes_match_defined_semantics() {
         Some(0x0102_0304_0506_0708_i64.swap_bytes())
     );
 
+    assert_eq!(
+        module
+            .count_ones(&mut context, &[i(0)])
+            .expect("count zero"),
+        i(0)
+    );
+    assert_eq!(
+        module
+            .count_ones(&mut context, &[i(-1)])
+            .expect("count minus one"),
+        i(64)
+    );
+    assert_eq!(
+        module
+            .count_ones(&mut context, &[min_int])
+            .expect("count min"),
+        i(1)
+    );
+    assert_eq!(
+        module
+            .count_ones(&mut context, &[pattern])
+            .expect("count pattern"),
+        i(i64::from(pattern_value.count_ones()))
+    );
+    assert_eq!(
+        module
+            .leading_zeros(&mut context, &[i(0)])
+            .expect("leading zero"),
+        i(64)
+    );
+    assert_eq!(
+        module
+            .leading_zeros(&mut context, &[i(-1)])
+            .expect("leading minus one"),
+        i(0)
+    );
+    assert_eq!(
+        module
+            .leading_zeros(&mut context, &[i(1)])
+            .expect("leading one"),
+        i(63)
+    );
+    assert_eq!(
+        module
+            .leading_zeros(&mut context, &[min_int])
+            .expect("leading min"),
+        i(0)
+    );
+    assert_eq!(
+        module
+            .leading_zeros(&mut context, &[pattern])
+            .expect("leading pattern"),
+        i(i64::from(pattern_value.leading_zeros()))
+    );
+    assert_eq!(
+        module
+            .trailing_zeros(&mut context, &[i(0)])
+            .expect("trailing zero"),
+        i(64)
+    );
+    assert_eq!(
+        module
+            .trailing_zeros(&mut context, &[i(-1)])
+            .expect("trailing minus one"),
+        i(0)
+    );
+    assert_eq!(
+        module
+            .trailing_zeros(&mut context, &[i(8)])
+            .expect("trailing eight"),
+        i(3)
+    );
+    assert_eq!(
+        module
+            .trailing_zeros(&mut context, &[min_int])
+            .expect("trailing min"),
+        i(63)
+    );
+    assert_eq!(
+        module
+            .trailing_zeros(&mut context, &[pattern])
+            .expect("trailing pattern"),
+        i(i64::from(pattern_value.trailing_zeros()))
+    );
+
     assert_error(
         module.rol(&mut context, &[i(1)]),
         "bit.rol expects 2 arguments",
