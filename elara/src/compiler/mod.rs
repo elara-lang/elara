@@ -9,6 +9,7 @@ use crate::types::static_type::{StaticType, resolve_annotation};
 
 mod callable;
 mod closure;
+mod defer;
 mod destructure;
 mod error;
 mod expr;
@@ -32,6 +33,7 @@ pub use callable::{
     check_return_value, dispatch_call, is_callable_value,
 };
 pub use closure::{CellId, CellStore, ClosureCapture, ClosureError, ClosureValue};
+pub use defer::{DeferEntry, DeferStack};
 pub use destructure::{
     MatchAllocator, PatternBindError, bind_declaration, bind_destructuring,
     bind_destructuring_with_allocator, bind_destructuring_with_types, bind_patterns,
