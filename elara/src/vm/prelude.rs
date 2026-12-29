@@ -14,6 +14,11 @@ use super::error::RaisedError;
 use super::module::ELARA_CAP_STDIO;
 
 mod conversions;
+mod registry;
+
+pub use registry::{
+    PRELUDE_ENTRIES, PRELUDE_NAMES, PreludeBinding, PreludeEntry, PreludeEntryKind, PreludeRegistry,
+};
 
 pub struct PreludeContext<'a> {
     pub alloc: &'a mut GcAllocator,

@@ -2,6 +2,7 @@
 
 pub mod conversions;
 pub mod prelude;
+mod registry;
 mod support;
 pub mod tonumber;
 pub mod tostring;

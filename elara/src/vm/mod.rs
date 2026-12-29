@@ -21,5 +21,8 @@ pub use module::{
     ELARA_CAP_STDIO, ELARA_CAP_STRING, ELARA_CAP_SYS_ENV, ELARA_CAP_TABLE, MODULE_LOADING_SENTINEL,
     MODULE_LOADING_SENTINEL_VALUE, ModuleCache, ModuleError, RuntimeModuleLoader, table_is_frozen,
 };
-pub use prelude::{PreludeContext, PreludeInvoker, PreludeRuntime};
+pub use prelude::{
+    PRELUDE_ENTRIES, PRELUDE_NAMES, PreludeBinding, PreludeContext, PreludeEntry, PreludeEntryKind,
+    PreludeInvoker, PreludeRegistry, PreludeRuntime,
+};
 pub use upvalue::ObjUpvalue;

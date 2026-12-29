@@ -50,7 +50,7 @@ impl<'a> Parser<'a> {
                     span: self.span_of(&token),
                 })
             }
-            TokenKind::Ident => self.parse_ident_pattern(),
+            TokenKind::Ident | TokenKind::KwType => self.parse_ident_pattern(),
             TokenKind::Minus => self.parse_negative_literal(),
             TokenKind::KwNil => {
                 self.advance();
@@ -89,7 +89,11 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_ident_pattern(&mut self) -> Result<Pattern, ParseError> {
-        let name = self.expect_ident("pattern")?;
+        let name = if self.check(TokenKind::KwType) {
+            self.advance()
+        } else {
+            self.expect_ident("pattern")?
+        };
 
         if self.eat(TokenKind::Dot) {
             let variant = self.expect_ident("enum variant")?;
