@@ -1,0 +1,1219 @@
+use std::collections::BTreeMap;
+
+use crate::ast::{
+    AssignOp, BinaryOp, Block, DeferBody, ElseBranch, Expr, ExprKind, FnBody, ForBindings, IfExpr,
+    InterpPart, Literal, MapKey, Pattern, PatternKind, Span, Stmt, StmtKind, UnaryOp, WhileStmt,
+};
+use crate::compiler::opcode::{
+    Instruction, OP_ADD, OP_ARRAYSPREAD, OP_BAND, OP_BNOT, OP_BOR, OP_BXOR, OP_CALL, OP_CLOSURE,
+    OP_COALESCE, OP_CONCAT_N, OP_DIV, OP_EQ, OP_FORIN, OP_GETFIELD, OP_GETTAB, OP_GETUPVAL,
+    OP_IMPORT, OP_IN, OP_JMP, OP_LE, OP_LEN, OP_LOADBOOL, OP_LOADI, OP_LOADNIL, OP_LT, OP_MOD,
+    OP_MOVE, OP_MUL, OP_NEWARRAY, OP_NEWSTRUCT, OP_NEWTABLE, OP_NEWTUPLE, OP_NOT, OP_POW,
+    OP_RETURN, OP_SELF, OP_SETFIELD, OP_SETLIST, OP_SETTAB, OP_SHL, OP_SHR, OP_SUB, OP_TEST,
+    OP_UNM,
+};
+use crate::compiler::proto::{ObjProto, PROTO_FLAG_METHOD, ProtoBuilder, ProtoContext, UpvalDesc};
+use crate::compiler::{CompileError, CompiledModule, ConstValue, ModuleInterface};
+
+use super::codegen_expr::emit_const_value;
+use super::folding::fold_constant_expr;
+
+const PRELUDE_MODULE_KEY: &str = "\u{1f}prelude";
+
+#[derive(Clone)]
+enum Slot {
+    Reg(u8),
+    Const(ConstValue),
+}
+
+struct Scope {
+    slots: BTreeMap<String, Slot>,
+    defers: Vec<Block>,
+}
+
+struct LoopContext {
+    continue_target: Option<u32>,
+    break_patches: Vec<u32>,
+    break_target: Option<u32>,
+}
+
+struct Emitter<'b, 'c, 'd> {
+    builder: &'b mut ProtoBuilder,
+    context: &'c mut ProtoContext<'d>,
+    interface: &'b ModuleInterface,
+    compiled: &'b CompiledModule,
+    scopes: Vec<Scope>,
+    outer: BTreeMap<String, Slot>,
+    next_reg: u8,
+    max_reg: u8,
+    loop_stack: Vec<LoopContext>,
+    is_function: bool,
+}
+
+impl<'b, 'c, 'd> Emitter<'b, 'c, 'd> {
+    fn new(
+        builder: &'b mut ProtoBuilder,
+        context: &'c mut ProtoContext<'d>,
+        interface: &'b ModuleInterface,
+        compiled: &'b CompiledModule,
+        start_reg: u8,
+        is_function: bool,
+    ) -> Self {
+        Self {
+            builder,
+            context,
+            interface,
+            compiled,
+            scopes: vec![Scope {
+                slots: BTreeMap::new(),
+                defers: Vec::new(),
+            }],
+            outer: BTreeMap::new(),
+            next_reg: start_reg.max(1),
+            max_reg: start_reg.max(1),
+            loop_stack: Vec::new(),
+            is_function,
+        }
+    }
+
+    fn error(&self, message: impl Into<String>, span: Span) -> CompileError {
+        CompileError::syntax(message, span)
+    }
+
+    fn fresh_reg(&mut self, span: Span) -> Result<u8, CompileError> {
+        if self.next_reg >= 251 {
+            return Err(self.error("Register limit exceeded (max 255)", span));
+        }
+        let register = self.next_reg;
+        self.next_reg += 1;
+        self.max_reg = self.max_reg.max(self.next_reg);
+        Ok(register)
+    }
+
+    fn reserve(&mut self, through: u8) {
+        let next = through.saturating_add(1);
+        if next > self.next_reg {
+            self.next_reg = next;
+        }
+        self.max_reg = self.max_reg.max(self.next_reg);
+    }
+
+    fn push_scope(&mut self) {
+        self.scopes.push(Scope {
+            slots: BTreeMap::new(),
+            defers: Vec::new(),
+        });
+    }
+
+    fn pop_scope(&mut self) -> Result<(), CompileError> {
+        let scope = self.scopes.pop().unwrap_or(Scope {
+            slots: BTreeMap::new(),
+            defers: Vec::new(),
+        });
+        for block in scope.defers.into_iter().rev() {
+            self.emit_block(&block)?;
+        }
+        Ok(())
+    }
+
+    fn bind_slot(&mut self, name: String, slot: Slot) {
+        if let Some(scope) = self.scopes.last_mut() {
+            scope.slots.insert(name, slot);
+        }
+    }
+
+    fn lookup_slot(&self, name: &str) -> Option<Slot> {
+        for scope in self.scopes.iter().rev() {
+            if let Some(slot) = scope.slots.get(name) {
+                return Some(slot.clone());
+            }
+        }
+        None
+    }
+
+    fn add_capture(&mut self, _name: &str, register: u8) -> Result<u8, CompileError> {
+        let descriptor = UpvalDesc {
+            index: register,
+            is_local: 1,
+            is_const: 0,
+            reserved: 0,
+        };
+        let span = Span {
+            start: 0,
+            end: 0,
+            line: 1,
+            column: 1,
+        };
+        self.builder.add_upvalue(descriptor, span)
+    }
+
+    fn string_constant(&mut self, text: &str, span: Span) -> Result<u16, CompileError> {
+        self.builder
+            .add_constant_value(self.context, ConstValue::String(text.to_string()), span)
+    }
+
+    fn load_prelude_field(
+        &mut self,
+        field: &str,
+        target: u8,
+        span: Span,
+    ) -> Result<(), CompileError> {
+        let prelude_key = self.string_constant(PRELUDE_MODULE_KEY, span)?;
+        self.builder.emit(
+            Instruction::make_abx(OP_IMPORT, target, prelude_key),
+            span.line,
+        );
+        let field_key = self.string_constant(field, span)?;
+        self.builder.emit(
+            Instruction::make_abc(
+                OP_GETFIELD,
+                target,
+                target,
+                u8::try_from(field_key).unwrap_or(0),
+            ),
+            span.line,
+        );
+        Ok(())
+    }
+
+    fn emit_ident(&mut self, name: &str, target: u8, span: Span) -> Result<(), CompileError> {
+        if let Some(slot) = self.lookup_slot(name) {
+            match slot {
+                Slot::Reg(register) => {
+                    if register != target {
+                        self.builder.emit(
+                            Instruction::make_abc(OP_MOVE, target, register, 0),
+                            span.line,
+                        );
+                    }
+                }
+                Slot::Const(value) => {
+                    emit_const_value(self.builder, self.context, &value, target, span.line)?
+                }
+            }
+            return Ok(());
+        }
+        if let Some(slot) = self.outer.get(name).cloned() {
+            match slot {
+                Slot::Reg(register) => {
+                    let upvalue = self.add_capture(name, register)?;
+                    self.builder.emit(
+                        Instruction::make_abc(OP_GETUPVAL, target, upvalue, 0),
+                        span.line,
+                    );
+                }
+                Slot::Const(value) => {
+                    emit_const_value(self.builder, self.context, &value, target, span.line)?
+                }
+            }
+            return Ok(());
+        }
+        self.load_prelude_field(name, target, span)
+    }
+
+    fn emit_block(&mut self, block: &Block) -> Result<(), CompileError> {
+        let saved_next = self.next_reg;
+        self.push_scope();
+        for statement in &block.statements {
+            let saved = self.next_reg;
+            self.emit_statement(statement)?;
+            if !matches!(statement.kind, StmtKind::Var(_)) {
+                self.next_reg = saved;
+            }
+        }
+        let result = self.pop_scope();
+        self.next_reg = saved_next;
+        result
+    }
+
+    fn emit_block_value(&mut self, block: &Block, target: u8) -> Result<(), CompileError> {
+        self.push_scope();
+        let statements = &block.statements;
+        for statement in statements.iter().take(statements.len().saturating_sub(1)) {
+            self.emit_statement(statement)?;
+        }
+        if let Some(last) = statements.last() {
+            match &last.kind {
+                StmtKind::Expr(expr_stmt) if !expr_stmt.has_semicolon => {
+                    self.emit_expr(&expr_stmt.expr, target)?;
+                }
+                _ => {
+                    self.emit_statement(last)?;
+                    self.builder.emit(
+                        Instruction::make_abc(OP_LOADNIL, target, 1, 0),
+                        block.span.line,
+                    );
+                }
+            }
+        } else {
+            self.builder.emit(
+                Instruction::make_abc(OP_LOADNIL, target, 1, 0),
+                block.span.line,
+            );
+        }
+        self.pop_scope()
+    }
+
+    fn emit_if(&mut self, if_expr: &IfExpr, target: u8) -> Result<(), CompileError> {
+        let line = if_expr.span.line;
+        self.emit_expr(&if_expr.condition, target)?;
+        self.builder
+            .emit(Instruction::make_abc(OP_TEST, target, 0, 0), line);
+        let false_jump = self.builder.emit(Instruction::make_sj(OP_JMP, 0), line);
+        self.emit_block_value(&if_expr.then_block, target)?;
+        let end_jump = self.builder.emit(Instruction::make_sj(OP_JMP, 0), line);
+        let false_start = self.builder.code.len() as u32;
+        patch_jump(self.builder, false_jump, false_start);
+        if let Some(branch) = &if_expr.else_branch {
+            match branch.as_ref() {
+                ElseBranch::If(nested) => self.emit_if(nested, target)?,
+                ElseBranch::Block(block) => self.emit_block_value(block, target)?,
+            }
+        } else {
+            self.builder
+                .emit(Instruction::make_abc(OP_LOADNIL, target, 1, 0), line);
+        }
+        let end = self.builder.code.len() as u32;
+        patch_jump(self.builder, end_jump, end);
+        Ok(())
+    }
+
+    fn emit_expr(&mut self, expr: &Expr, target: u8) -> Result<(), CompileError> {
+        let saved = self.next_reg;
+        let result = self.emit_expr_inner(expr, target);
+        self.next_reg = saved;
+        result
+    }
+
+    fn emit_expr_inner(&mut self, expr: &Expr, target: u8) -> Result<(), CompileError> {
+        let line = expr.span.line;
+        if let Some(value) = fold_constant_expr(expr) {
+            return emit_const_value(self.builder, self.context, &value, target, line);
+        }
+        match &expr.kind {
+            ExprKind::Literal(literal) => {
+                let value = literal_value(literal);
+                emit_const_value(self.builder, self.context, &value, target, line)?;
+            }
+            ExprKind::Ident(name) => self.emit_ident(name, target, expr.span)?,
+            ExprKind::SelfExpr => {
+                self.builder
+                    .emit(Instruction::make_abc(OP_MOVE, target, 0, 0), line);
+            }
+            ExprKind::Unary { op, expr: operand } => {
+                self.emit_expr(operand, target)?;
+                let opcode = match op {
+                    UnaryOp::Neg => OP_UNM,
+                    UnaryOp::Not => OP_NOT,
+                    UnaryOp::BitNot => OP_BNOT,
+                    UnaryOp::Len => OP_LEN,
+                };
+                self.builder
+                    .emit(Instruction::make_abc(opcode, target, target, 0), line);
+            }
+            ExprKind::Binary { op, left, right } => {
+                self.emit_binary(*op, left, right, target, line)?;
+            }
+            ExprKind::Ternary {
+                condition,
+                then_expr,
+                else_expr,
+            } => {
+                self.emit_expr(condition, target)?;
+                self.builder
+                    .emit(Instruction::make_abc(OP_TEST, target, 0, 0), line);
+                let false_jump = self.builder.emit(Instruction::make_sj(OP_JMP, 0), line);
+                self.emit_expr(then_expr, target)?;
+                let end_jump = self.builder.emit(Instruction::make_sj(OP_JMP, 0), line);
+                let false_start = self.builder.code.len() as u32;
+                patch_jump(self.builder, false_jump, false_start);
+                self.emit_expr(else_expr, target)?;
+                let end = self.builder.code.len() as u32;
+                patch_jump(self.builder, end_jump, end);
+            }
+            ExprKind::If(if_expr) => self.emit_if(if_expr, target)?,
+            ExprKind::Block(block) => self.emit_block_value(block, target)?,
+            ExprKind::Field { object, name } => {
+                self.emit_expr(object, target)?;
+                let key = self.string_constant(name, expr.span)?;
+                self.builder.emit(
+                    Instruction::make_abc(
+                        OP_GETFIELD,
+                        target,
+                        target,
+                        u8::try_from(key).unwrap_or(0),
+                    ),
+                    line,
+                );
+            }
+            ExprKind::Index { object, index } => {
+                self.emit_expr(object, target)?;
+                let key_reg = self.fresh_reg(expr.span)?;
+                self.emit_expr(index, key_reg)?;
+                self.builder.emit(
+                    Instruction::make_abc(OP_GETTAB, target, target, key_reg),
+                    line,
+                );
+            }
+            ExprKind::InterpString(parts) => {
+                let count = u8::try_from(parts.len()).unwrap_or(251);
+                self.reserve(target.saturating_add(count.saturating_sub(1)));
+                for (index, part) in parts.iter().enumerate() {
+                    let register = target.saturating_add(index as u8);
+                    match part {
+                        InterpPart::Literal(bytes) => {
+                            let value =
+                                ConstValue::String(String::from_utf8_lossy(bytes).into_owned());
+                            emit_const_value(self.builder, self.context, &value, register, line)?;
+                        }
+                        InterpPart::Expr(inner) => {
+                            let value_reg = self.fresh_reg(span_of(inner))?;
+                            self.emit_expr(inner, value_reg)?;
+                            let call_base = self.fresh_reg(span_of(inner))?;
+                            self.reserve(call_base.saturating_add(1));
+                            self.load_prelude_field("tostring", call_base, span_of(inner))?;
+                            self.builder.emit(
+                                Instruction::make_abc(OP_MOVE, call_base + 1, value_reg, 0),
+                                line,
+                            );
+                            self.builder
+                                .emit(Instruction::make_abc(OP_CALL, call_base, 2, 1), line);
+                            if register != call_base {
+                                self.builder.emit(
+                                    Instruction::make_abc(OP_MOVE, register, call_base, 0),
+                                    line,
+                                );
+                            }
+                        }
+                    }
+                }
+                if count > 1 {
+                    self.builder.emit(
+                        Instruction::make_abc(OP_CONCAT_N, target, target, count),
+                        line,
+                    );
+                }
+            }
+            ExprKind::Tuple(elements) => {
+                self.reserve(target.saturating_add(elements.len().saturating_sub(1) as u8));
+                for (index, element) in elements.iter().enumerate() {
+                    self.emit_expr(element, target.saturating_add(index as u8))?;
+                }
+                let count = u8::try_from(elements.len()).unwrap_or(251);
+                self.builder.emit(
+                    Instruction::make_abc(OP_NEWTUPLE, target, target, count),
+                    line,
+                );
+            }
+            ExprKind::Array(args) => {
+                self.builder
+                    .emit(Instruction::make_abc(OP_NEWARRAY, target, 0, 0), line);
+                for arg in args {
+                    let value_reg = self.fresh_reg(arg.span)?;
+                    self.emit_expr(&arg.expr, value_reg)?;
+                    if arg.spread {
+                        self.builder.emit(
+                            Instruction::make_abc(OP_ARRAYSPREAD, target, value_reg, 0),
+                            line,
+                        );
+                    } else {
+                        self.builder.emit(
+                            Instruction::make_abc(OP_SETLIST, target, 1, value_reg),
+                            line,
+                        );
+                    }
+                }
+            }
+            ExprKind::Map(entries) => {
+                self.builder
+                    .emit(Instruction::make_abc(OP_NEWTABLE, target, 0, 0), line);
+                for entry in entries {
+                    let value_reg = self.fresh_reg(entry.span)?;
+                    self.emit_expr(&entry.value, value_reg)?;
+                    match &entry.key {
+                        MapKey::Ident(name) => {
+                            let key = self.string_constant(name, entry.span)?;
+                            self.builder.emit(
+                                Instruction::make_abc(
+                                    OP_SETFIELD,
+                                    target,
+                                    u8::try_from(key).unwrap_or(0),
+                                    value_reg,
+                                ),
+                                line,
+                            );
+                        }
+                        MapKey::Computed(key_expr) => {
+                            let key_reg = self.fresh_reg(entry.span)?;
+                            self.emit_expr(key_expr, key_reg)?;
+                            self.builder.emit(
+                                Instruction::make_abc(OP_SETTAB, target, key_reg, value_reg),
+                                line,
+                            );
+                        }
+                    }
+                }
+            }
+            ExprKind::StructLiteral { type_name, fields } => {
+                let type_key = self.string_constant(type_name, expr.span)?;
+                self.builder
+                    .emit(Instruction::make_abx(OP_NEWSTRUCT, target, type_key), line);
+                for field in fields {
+                    let value_reg = self.fresh_reg(field.span)?;
+                    self.emit_expr(&field.value, value_reg)?;
+                    let key = self.string_constant(&field.name, field.span)?;
+                    self.builder.emit(
+                        Instruction::make_abc(
+                            OP_SETFIELD,
+                            target,
+                            u8::try_from(key).unwrap_or(0),
+                            value_reg,
+                        ),
+                        line,
+                    );
+                }
+            }
+            ExprKind::Call { callee, args } => {
+                self.emit_expr(callee, target)?;
+                self.reserve(target.saturating_add(args.len() as u8));
+                for (index, arg) in args.iter().enumerate() {
+                    self.emit_expr(
+                        &arg.expr,
+                        target.saturating_add(1).saturating_add(index as u8),
+                    )?;
+                }
+                let count = u8::try_from(args.len().saturating_add(1)).unwrap_or(251);
+                self.builder
+                    .emit(Instruction::make_abc(OP_CALL, target, count, 1), line);
+            }
+            ExprKind::MethodCall { object, name, args } => {
+                self.emit_expr(object, target)?;
+                let name_key = self.string_constant(name, expr.span)?;
+                self.builder.emit(
+                    Instruction::make_abc(
+                        OP_SELF,
+                        target,
+                        target,
+                        u8::try_from(name_key).unwrap_or(0),
+                    ),
+                    line,
+                );
+                self.reserve(target.saturating_add(1).saturating_add(args.len() as u8));
+                for (index, arg) in args.iter().enumerate() {
+                    self.emit_expr(
+                        &arg.expr,
+                        target.saturating_add(2).saturating_add(index as u8),
+                    )?;
+                }
+                let count = u8::try_from(args.len().saturating_add(2)).unwrap_or(251);
+                self.builder
+                    .emit(Instruction::make_abc(OP_CALL, target, count, 1), line);
+            }
+            ExprKind::Function(literal) => {
+                let child = emit_function_proto(
+                    &literal.params,
+                    &literal.body,
+                    None,
+                    self.interface,
+                    self.compiled,
+                    self.current_outer_slots(),
+                    self.context,
+                )?;
+                let index = self.builder.add_child_proto(child, expr.span)?;
+                self.builder
+                    .emit(Instruction::make_abx(OP_CLOSURE, target, index), line);
+            }
+            _ => {
+                self.builder
+                    .emit(Instruction::make_abc(OP_LOADNIL, target, 1, 0), line);
+            }
+        }
+        Ok(())
+    }
+
+    fn current_outer_slots(&self) -> BTreeMap<String, Slot> {
+        let mut slots = self.outer.clone();
+        for scope in &self.scopes {
+            for (name, slot) in &scope.slots {
+                slots.insert(name.clone(), slot.clone());
+            }
+        }
+        slots
+    }
+
+    fn emit_binary(
+        &mut self,
+        op: BinaryOp,
+        left: &Expr,
+        right: &Expr,
+        target: u8,
+        line: u32,
+    ) -> Result<(), CompileError> {
+        match op {
+            BinaryOp::Eq
+            | BinaryOp::Ne
+            | BinaryOp::Lt
+            | BinaryOp::Le
+            | BinaryOp::Gt
+            | BinaryOp::Ge => {
+                let (opcode, expected, swap) = match op {
+                    BinaryOp::Eq => (OP_EQ, 1, false),
+                    BinaryOp::Ne => (OP_EQ, 0, false),
+                    BinaryOp::Lt => (OP_LT, 1, false),
+                    BinaryOp::Le => (OP_LE, 1, false),
+                    BinaryOp::Gt => (OP_LT, 1, true),
+                    BinaryOp::Ge => (OP_LE, 1, true),
+                    _ => unreachable!(),
+                };
+                let right_reg = self.fresh_reg(span_of(right))?;
+                if swap {
+                    self.emit_expr(right, target)?;
+                    self.emit_expr(left, right_reg)?;
+                } else {
+                    self.emit_expr(left, target)?;
+                    self.emit_expr(right, right_reg)?;
+                }
+                self.builder.emit(
+                    Instruction::make_abc(opcode, expected, target, right_reg),
+                    line,
+                );
+                let true_jump = self.builder.emit(Instruction::make_sj(OP_JMP, 0), line);
+                self.builder
+                    .emit(Instruction::make_abc(OP_LOADBOOL, target, 0, 0), line);
+                let end_jump = self.builder.emit(Instruction::make_sj(OP_JMP, 0), line);
+                let true_label = self.builder.code.len() as u32;
+                patch_jump(self.builder, true_jump, true_label);
+                self.builder
+                    .emit(Instruction::make_abc(OP_LOADBOOL, target, 1, 0), line);
+                let end = self.builder.code.len() as u32;
+                patch_jump(self.builder, end_jump, end);
+            }
+            BinaryOp::And => {
+                self.emit_expr(left, target)?;
+                self.builder
+                    .emit(Instruction::make_abc(OP_TEST, target, 0, 0), line);
+                let end_jump = self.builder.emit(Instruction::make_sj(OP_JMP, 0), line);
+                self.emit_expr(right, target)?;
+                let end = self.builder.code.len() as u32;
+                patch_jump(self.builder, end_jump, end);
+            }
+            BinaryOp::Or => {
+                self.emit_expr(left, target)?;
+                self.builder
+                    .emit(Instruction::make_abc(OP_TEST, target, 0, 1), line);
+                let end_jump = self.builder.emit(Instruction::make_sj(OP_JMP, 0), line);
+                self.emit_expr(right, target)?;
+                let end = self.builder.code.len() as u32;
+                patch_jump(self.builder, end_jump, end);
+            }
+            BinaryOp::NullCoalesce => {
+                self.emit_expr(left, target)?;
+                self.builder
+                    .emit(Instruction::make_abc(OP_COALESCE, target, target, 0), line);
+                let end_jump = self.builder.emit(Instruction::make_sj(OP_JMP, 0), line);
+                self.emit_expr(right, target)?;
+                let end = self.builder.code.len() as u32;
+                patch_jump(self.builder, end_jump, end);
+            }
+            BinaryOp::In => {
+                let right_reg = self.fresh_reg(span_of(right))?;
+                self.emit_expr(left, target)?;
+                self.emit_expr(right, right_reg)?;
+                self.builder.emit(
+                    Instruction::make_abc(OP_IN, target, target, right_reg),
+                    line,
+                );
+            }
+            _ => {
+                let right_reg = self.fresh_reg(span_of(right))?;
+                self.emit_expr(left, target)?;
+                self.emit_expr(right, right_reg)?;
+                let opcode = match op {
+                    BinaryOp::Add => OP_ADD,
+                    BinaryOp::Sub => OP_SUB,
+                    BinaryOp::Mul => OP_MUL,
+                    BinaryOp::Div => OP_DIV,
+                    BinaryOp::Mod => OP_MOD,
+                    BinaryOp::Pow => OP_POW,
+                    BinaryOp::BitAnd => OP_BAND,
+                    BinaryOp::BitOr => OP_BOR,
+                    BinaryOp::BitXor => OP_BXOR,
+                    BinaryOp::Shl => OP_SHL,
+                    BinaryOp::Shr => OP_SHR,
+                    _ => unreachable!(),
+                };
+                self.builder.emit(
+                    Instruction::make_abc(opcode, target, target, right_reg),
+                    line,
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn emit_statement(&mut self, statement: &Stmt) -> Result<(), CompileError> {
+        match &statement.kind {
+            StmtKind::Type(_) => {}
+            StmtKind::Fn(decl) => {
+                if self.is_module_level() && decl.method_type.is_none() {
+                    let _ = decl;
+                }
+            }
+            StmtKind::Var(var) => {
+                self.emit_var_decl(var)?;
+            }
+            StmtKind::Import(_) => {}
+            StmtKind::Export(export) => {
+                if let crate::ast::ExportItem::Var(var) = &export.item {
+                    self.emit_var_decl(var)?;
+                }
+            }
+            StmtKind::Defer(defer) => {
+                if let DeferBody::Block(block) = &defer.body {
+                    if let Some(scope) = self.scopes.last_mut() {
+                        scope.defers.push(block.clone());
+                    }
+                }
+            }
+            StmtKind::Return(value) => {
+                if !self.is_function {
+                    return Err(self.error("return outside function", statement.span));
+                }
+                let line = statement.span.line;
+                if let Some(value) = value {
+                    let reg = self.fresh_reg(span_of(value))?;
+                    self.emit_expr(value, reg)?;
+                    self.builder
+                        .emit(Instruction::make_abc(OP_RETURN, reg, 1, 0), line);
+                } else {
+                    self.builder
+                        .emit(Instruction::make_abc(OP_RETURN, 0, 0, 0), line);
+                }
+            }
+            StmtKind::Break => {
+                let line = statement.span.line;
+                let Some(loop_ctx) = self.loop_stack.last_mut() else {
+                    return Err(self.error("break outside loop", statement.span));
+                };
+                if let Some(target) = loop_ctx.break_target {
+                    let pc = self.builder.code.len() as u32;
+                    self.builder.emit(Instruction::make_sj(OP_JMP, 0), line);
+                    let offset = target as i32 - (pc as i32 + 1);
+                    self.builder.code[pc as usize] = Instruction::make_sj(OP_JMP, offset);
+                } else {
+                    let patch = self.builder.emit(Instruction::make_sj(OP_JMP, 0), line);
+                    loop_ctx.break_patches.push(patch);
+                }
+            }
+            StmtKind::Continue => {
+                let line = statement.span.line;
+                let Some(loop_ctx) = self.loop_stack.last() else {
+                    return Err(self.error("continue outside loop", statement.span));
+                };
+                if let Some(target) = loop_ctx.continue_target {
+                    let pc = self.builder.code.len() as u32;
+                    self.builder.emit(
+                        Instruction::make_sj(OP_JMP, target as i32 - (pc as i32 + 1)),
+                        line,
+                    );
+                }
+            }
+            StmtKind::If(if_expr) => {
+                let temp = self.fresh_reg(if_expr.span)?;
+                self.emit_if(if_expr, temp)?;
+            }
+            StmtKind::While(while_stmt) => self.emit_while(while_stmt)?,
+            StmtKind::Loop(loop_stmt) => self.emit_loop(&loop_stmt.body, loop_stmt.span)?,
+            StmtKind::For(for_stmt) => self.emit_for(for_stmt)?,
+            StmtKind::Match(_) => {}
+            StmtKind::Block(block) => self.emit_block(block)?,
+            StmtKind::Assign { op, target, value } => {
+                self.emit_assignment(*op, target, value, statement.span)?;
+            }
+            StmtKind::Expr(expr_stmt) => {
+                let temp = self.fresh_reg(expr_stmt.expr.span)?;
+                self.emit_expr(&expr_stmt.expr, temp)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn is_module_level(&self) -> bool {
+        !self.is_function
+    }
+
+    fn emit_var_decl(&mut self, var: &crate::ast::VarDecl) -> Result<(), CompileError> {
+        let PatternKind::Ident { name, .. } = &var.pattern.kind else {
+            if let Some(init) = &var.init {
+                let temp = self.fresh_reg(init.span)?;
+                self.emit_expr(init, temp)?;
+            }
+            return Ok(());
+        };
+        if matches!(var.kind, crate::ast::BindingKind::Const) {
+            if let Some(init) = &var.init
+                && let Some(value) = fold_constant_expr(init)
+            {
+                self.bind_slot(name.clone(), Slot::Const(value));
+            }
+            return Ok(());
+        }
+        let register = match self.lookup_slot(name) {
+            Some(Slot::Reg(register)) => register,
+            _ => {
+                let register = self.fresh_reg(var.span)?;
+                self.bind_slot(name.clone(), Slot::Reg(register));
+                register
+            }
+        };
+        if let Some(init) = &var.init {
+            self.emit_expr(init, register)?;
+        } else {
+            self.builder.emit(
+                Instruction::make_abc(OP_LOADNIL, register, 1, 0),
+                var.span.line,
+            );
+        }
+        Ok(())
+    }
+
+    fn emit_while(&mut self, while_stmt: &WhileStmt) -> Result<(), CompileError> {
+        let line = while_stmt.span.line;
+        let start = self.builder.code.len() as u32;
+        let condition = self.fresh_reg(while_stmt.span)?;
+        self.emit_expr(&while_stmt.condition, condition)?;
+        self.builder
+            .emit(Instruction::make_abc(OP_TEST, condition, 0, 0), line);
+        let exit_jump = self.builder.emit(Instruction::make_sj(OP_JMP, 0), line);
+        self.loop_stack.push(LoopContext {
+            continue_target: Some(start),
+            break_patches: Vec::new(),
+            break_target: None,
+        });
+        self.emit_block(&while_stmt.body)?;
+        let back = self.builder.code.len() as u32;
+        self.builder.emit(
+            Instruction::make_sj(OP_JMP, start as i32 - (back as i32 + 1)),
+            line,
+        );
+        let end = self.builder.code.len() as u32;
+        patch_jump(self.builder, exit_jump, end);
+        let ctx = self.loop_stack.pop().expect("loop context");
+        for patch in ctx.break_patches {
+            patch_jump(self.builder, patch, end);
+        }
+        Ok(())
+    }
+
+    fn emit_loop(&mut self, body: &Block, span: Span) -> Result<(), CompileError> {
+        let line = span.line;
+        let start = self.builder.code.len() as u32;
+        self.loop_stack.push(LoopContext {
+            continue_target: Some(start),
+            break_patches: Vec::new(),
+            break_target: None,
+        });
+        self.emit_block(body)?;
+        let back = self.builder.code.len() as u32;
+        self.builder.emit(
+            Instruction::make_sj(OP_JMP, start as i32 - (back as i32 + 1)),
+            line,
+        );
+        let end = self.builder.code.len() as u32;
+        let ctx = self.loop_stack.pop().expect("loop context");
+        for patch in ctx.break_patches {
+            patch_jump(self.builder, patch, end);
+        }
+        Ok(())
+    }
+
+    fn emit_for(&mut self, for_stmt: &crate::ast::ForStmt) -> Result<(), CompileError> {
+        let line = for_stmt.span.line;
+        let base = self.next_reg;
+        self.reserve(base.saturating_add(3));
+        self.builder
+            .emit(Instruction::make_abc(OP_LOADI, base, 0, 0), line);
+        self.emit_expr(&for_stmt.iterable, base.saturating_add(1))?;
+        let start = self.builder.code.len() as u32;
+        let forin_pc = self
+            .builder
+            .emit(Instruction::make_asbx(OP_FORIN, base, 0), line);
+        self.push_scope();
+        let ForBindings { patterns, .. } = &for_stmt.bindings;
+        if patterns.len() >= 2 {
+            self.bind_pattern(&patterns[0], base.saturating_add(2));
+            self.bind_pattern(&patterns[1], base.saturating_add(3));
+        } else if let Some(pattern) = patterns.first() {
+            self.bind_pattern(pattern, base.saturating_add(3));
+        }
+        self.loop_stack.push(LoopContext {
+            continue_target: Some(start),
+            break_patches: Vec::new(),
+            break_target: None,
+        });
+        for statement in &for_stmt.body.statements {
+            self.emit_statement(statement)?;
+        }
+        let ctx = self.loop_stack.pop().expect("loop context");
+        self.pop_scope()?;
+        let back = self.builder.code.len() as u32;
+        self.builder.emit(
+            Instruction::make_sj(OP_JMP, start as i32 - (back as i32 + 1)),
+            line,
+        );
+        let end = self.builder.code.len() as u32;
+        let offset = end as i32 - (forin_pc as i32 + 1);
+        self.builder.code[forin_pc as usize] = Instruction::make_asbx(OP_FORIN, base, offset);
+        for patch in ctx.break_patches {
+            patch_jump(self.builder, patch, end);
+        }
+        Ok(())
+    }
+
+    fn bind_pattern(&mut self, pattern: &Pattern, register: u8) {
+        if let PatternKind::Ident { name, .. } = &pattern.kind {
+            self.bind_slot(name.clone(), Slot::Reg(register));
+        }
+    }
+
+    fn emit_assignment(
+        &mut self,
+        op: AssignOp,
+        target: &Expr,
+        value: &Expr,
+        span: Span,
+    ) -> Result<(), CompileError> {
+        let line = span.line;
+        match &target.kind {
+            ExprKind::Ident(name) => {
+                let register = match self.lookup_slot(name) {
+                    Some(Slot::Reg(register)) => register,
+                    Some(Slot::Const(_)) => {
+                        return Err(self.error(format!("Cannot assign to const '{name}'"), span));
+                    }
+                    None => {
+                        let register = self.fresh_reg(span)?;
+                        self.bind_slot(name.clone(), Slot::Reg(register));
+                        register
+                    }
+                };
+                if op == AssignOp::Assign {
+                    self.emit_expr(value, register)?;
+                } else {
+                    let current = self.fresh_reg(span)?;
+                    self.builder
+                        .emit(Instruction::make_abc(OP_MOVE, current, register, 0), line);
+                    let rhs = self.fresh_reg(span_of(value))?;
+                    self.emit_expr(value, rhs)?;
+                    let binary = compound_binary(op);
+                    let opcode = binary_opcode(binary);
+                    self.builder
+                        .emit(Instruction::make_abc(opcode, register, current, rhs), line);
+                }
+            }
+            ExprKind::Field { object, name } => {
+                let object_reg = self.fresh_reg(span_of(object))?;
+                self.emit_expr(object, object_reg)?;
+                let key = self.string_constant(name, target.span)?;
+                if op == AssignOp::Assign {
+                    let value_reg = self.fresh_reg(span_of(value))?;
+                    self.emit_expr(value, value_reg)?;
+                    self.builder.emit(
+                        Instruction::make_abc(
+                            OP_SETFIELD,
+                            object_reg,
+                            u8::try_from(key).unwrap_or(0),
+                            value_reg,
+                        ),
+                        line,
+                    );
+                } else {
+                    let current = self.fresh_reg(span)?;
+                    self.builder.emit(
+                        Instruction::make_abc(
+                            OP_GETFIELD,
+                            current,
+                            object_reg,
+                            u8::try_from(key).unwrap_or(0),
+                        ),
+                        line,
+                    );
+                    let rhs = self.fresh_reg(span_of(value))?;
+                    self.emit_expr(value, rhs)?;
+                    let result = self.fresh_reg(span)?;
+                    self.builder.emit(
+                        Instruction::make_abc(
+                            binary_opcode(compound_binary(op)),
+                            result,
+                            current,
+                            rhs,
+                        ),
+                        line,
+                    );
+                    self.builder.emit(
+                        Instruction::make_abc(
+                            OP_SETFIELD,
+                            object_reg,
+                            u8::try_from(key).unwrap_or(0),
+                            result,
+                        ),
+                        line,
+                    );
+                }
+            }
+            ExprKind::Index { object, index } => {
+                let object_reg = self.fresh_reg(span_of(object))?;
+                self.emit_expr(object, object_reg)?;
+                let key_reg = self.fresh_reg(span_of(index))?;
+                self.emit_expr(index, key_reg)?;
+                if op == AssignOp::Assign {
+                    let value_reg = self.fresh_reg(span_of(value))?;
+                    self.emit_expr(value, value_reg)?;
+                    self.builder.emit(
+                        Instruction::make_abc(OP_SETTAB, object_reg, key_reg, value_reg),
+                        line,
+                    );
+                } else {
+                    let current = self.fresh_reg(span)?;
+                    self.builder.emit(
+                        Instruction::make_abc(OP_GETTAB, current, object_reg, key_reg),
+                        line,
+                    );
+                    let rhs = self.fresh_reg(span_of(value))?;
+                    self.emit_expr(value, rhs)?;
+                    let result = self.fresh_reg(span)?;
+                    self.builder.emit(
+                        Instruction::make_abc(
+                            binary_opcode(compound_binary(op)),
+                            result,
+                            current,
+                            rhs,
+                        ),
+                        line,
+                    );
+                    self.builder.emit(
+                        Instruction::make_abc(OP_SETTAB, object_reg, key_reg, result),
+                        line,
+                    );
+                }
+            }
+            _ => {
+                let temp = self.fresh_reg(span)?;
+                self.emit_expr(target, temp)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn literal_value(literal: &Literal) -> ConstValue {
+    match literal {
+        Literal::Nil => ConstValue::Nil,
+        Literal::Bool(value) => ConstValue::Bool(*value),
+        Literal::Int(value) => ConstValue::Int(*value),
+        Literal::Float(value) => ConstValue::Float(*value),
+        Literal::String(bytes) => ConstValue::String(String::from_utf8_lossy(bytes).into_owned()),
+    }
+}
+
+fn span_of(expr: &Expr) -> Span {
+    expr.span
+}
+
+fn compound_binary(op: AssignOp) -> BinaryOp {
+    match op {
+        AssignOp::AddAssign => BinaryOp::Add,
+        AssignOp::SubAssign => BinaryOp::Sub,
+        AssignOp::MulAssign => BinaryOp::Mul,
+        AssignOp::DivAssign => BinaryOp::Div,
+        AssignOp::ModAssign => BinaryOp::Mod,
+        AssignOp::PowAssign => BinaryOp::Pow,
+        AssignOp::BitAndAssign => BinaryOp::BitAnd,
+        AssignOp::BitOrAssign => BinaryOp::BitOr,
+        AssignOp::BitXorAssign => BinaryOp::BitXor,
+        AssignOp::ShlAssign => BinaryOp::Shl,
+        AssignOp::ShrAssign => BinaryOp::Shr,
+        AssignOp::Assign => BinaryOp::Add,
+    }
+}
+
+fn binary_opcode(op: BinaryOp) -> u8 {
+    match op {
+        BinaryOp::Add => OP_ADD,
+        BinaryOp::Sub => OP_SUB,
+        BinaryOp::Mul => OP_MUL,
+        BinaryOp::Div => OP_DIV,
+        BinaryOp::Mod => OP_MOD,
+        BinaryOp::Pow => OP_POW,
+        BinaryOp::BitAnd => OP_BAND,
+        BinaryOp::BitOr => OP_BOR,
+        BinaryOp::BitXor => OP_BXOR,
+        BinaryOp::Shl => OP_SHL,
+        BinaryOp::Shr => OP_SHR,
+        _ => OP_ADD,
+    }
+}
+
+fn patch_jump(builder: &mut ProtoBuilder, index: u32, target: u32) {
+    let offset = target as i32 - (index as i32 + 1);
+    let instruction = &mut builder.code[index as usize];
+    *instruction = Instruction::make_sj(instruction.opcode_raw(), offset);
+}
+
+fn emit_function_proto(
+    params: &crate::ast::FnParams,
+    body: &FnBody,
+    method_type: Option<&str>,
+    interface: &ModuleInterface,
+    compiled: &CompiledModule,
+    outer: BTreeMap<String, Slot>,
+    context: &mut ProtoContext<'_>,
+) -> Result<*mut ObjProto, CompileError> {
+    let name = "<function>";
+    let mut builder = ProtoBuilder::new(name);
+    if method_type.is_some() {
+        builder.flags = PROTO_FLAG_METHOD;
+    }
+    let method_offset = u8::from(method_type.is_some());
+    builder.num_params = params.params.len() as u8 + method_offset;
+    builder.is_vararg = params.variadic.is_some();
+    builder.max_stack_size = 255;
+    let start = builder.num_params.max(1);
+    let mut emitter = Emitter::new(&mut builder, context, interface, compiled, start, true);
+    emitter.outer = outer;
+    if method_type.is_some() {
+        emitter.bind_slot("self".to_string(), Slot::Reg(0));
+    }
+    for (index, param) in params.params.iter().enumerate() {
+        emitter.bind_slot(param.name.clone(), Slot::Reg(index as u8 + method_offset));
+    }
+    let result = match body {
+        FnBody::Block(block) => {
+            let mut emitted_return = false;
+            for statement in &block.statements {
+                emitter.emit_statement(statement)?;
+                if matches!(statement.kind, StmtKind::Return(_)) {
+                    emitted_return = true;
+                }
+            }
+            emitter.pop_scope()?;
+            if !emitted_return {
+                emitter
+                    .builder
+                    .emit(Instruction::make_abc(OP_RETURN, 0, 0, 0), 1);
+            }
+            Ok(())
+        }
+        FnBody::Expr(expr) => {
+            let reg = emitter.fresh_reg(expr.span)?;
+            emitter.emit_expr(expr, reg)?;
+            emitter.pop_scope()?;
+            emitter
+                .builder
+                .emit(Instruction::make_abc(OP_RETURN, reg, 1, 0), expr.span.line);
+            Ok(())
+        }
+    };
+    result?;
+    drop(emitter);
+    builder.max_stack_size = 255;
+    builder.build(context)
+}
+
+pub fn emit_module_program(
+    compiled: &CompiledModule,
+    builder: &mut ProtoBuilder,
+    context: &mut ProtoContext<'_>,
+) -> Result<(), CompileError> {
+    let Some(module) = compiled.module_ast.as_ref() else {
+        return Ok(());
+    };
+    let mut max_compiled_register = 1u8;
+    for binding in &compiled.bindings {
+        if let Some(register) = binding.register {
+            max_compiled_register = max_compiled_register.max(register);
+        }
+    }
+    let start = max_compiled_register.saturating_add(1).max(2);
+    let mut emitter = Emitter::new(
+        builder,
+        context,
+        &compiled.interface,
+        compiled,
+        start,
+        false,
+    );
+    for statement in &module.statements {
+        let var = match &statement.kind {
+            StmtKind::Var(var) => Some(var.as_ref()),
+            StmtKind::Export(export) => match &export.item {
+                crate::ast::ExportItem::Var(var) => Some(var.as_ref()),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(var) = var
+            && let PatternKind::Ident { name, .. } = &var.pattern.kind
+            && !matches!(var.kind, crate::ast::BindingKind::Const)
+        {
+            let register = compiled
+                .bindings
+                .iter()
+                .find(|binding| binding.name == *name)
+                .and_then(|binding| binding.register)
+                .unwrap_or(start);
+            emitter.bind_slot(name.clone(), Slot::Reg(register));
+            emitter.max_reg = emitter.max_reg.max(register + 1);
+            emitter.next_reg = emitter.next_reg.max(register + 1);
+        }
+    }
+    let mut hoisted_functions = Vec::new();
+    for statement in &module.statements {
+        let decl = match &statement.kind {
+            StmtKind::Fn(decl) => Some(decl.as_ref()),
+            StmtKind::Export(export) => match &export.item {
+                crate::ast::ExportItem::Fn(decl) => Some(decl.as_ref()),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(decl) = decl
+            && decl.method_type.is_none()
+            && emitter.lookup_slot(&decl.name).is_none()
+        {
+            let register = emitter.fresh_reg(decl.span)?;
+            emitter.bind_slot(decl.name.clone(), Slot::Reg(register));
+            hoisted_functions.push((decl.clone(), register));
+        }
+    }
+    let outer_slots = emitter.current_outer_slots();
+    for (decl, register) in hoisted_functions {
+        let child = emit_function_proto(
+            &decl.params,
+            &decl.body,
+            None,
+            emitter.interface,
+            emitter.compiled,
+            outer_slots.clone(),
+            emitter.context,
+        )?;
+        let index = emitter.builder.add_child_proto(child, decl.span)?;
+        emitter.builder.emit(
+            Instruction::make_abx(OP_CLOSURE, register, index),
+            decl.span.line,
+        );
+    }
+    for statement in &module.statements {
+        match &statement.kind {
+            StmtKind::Fn(_) | StmtKind::Export(_) | StmtKind::Import(_) | StmtKind::Type(_) => {}
+            _ => {
+                let saved = emitter.next_reg;
+                emitter.emit_statement(statement)?;
+                emitter.next_reg = saved;
+            }
+        }
+    }
+    emitter.pop_scope()?;
+    drop(emitter);
+    Ok(())
+}

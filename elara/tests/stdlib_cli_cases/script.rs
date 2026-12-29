@@ -119,3 +119,23 @@ pub fn elara_script_execution_reports_root_yield() {
     assert_eq!(stderr, "script yielded at top level\n");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+pub fn source_execution_runs_top_level_statements_and_print() {
+    let root = std::env::temp_dir().join(format!("elara_cli_print_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(
+        root.join("main.ela"),
+        "let label = \"sum\"\nvar total = 0\nfor value in [1, 2, 3] {\n    total += value\n}\nprint(\"{label}={total}\")\n",
+    )
+    .unwrap();
+    let output = run(&["main.ela"], &root);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "sum=6\n");
+    assert!(output.stderr.is_empty());
+    let _ = std::fs::remove_dir_all(&root);
+}
