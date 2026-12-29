@@ -3,17 +3,112 @@ use core::mem::size_of;
 use core::ptr::{NonNull, null_mut};
 use std::ffi::CString;
 
+use crate::ffi::c_api::FfiStatus;
 use crate::gc::{ElaraAllocFn, GcAllocator};
 use crate::status::ElaraStatus;
 use crate::stdlib::gc::GcContext;
 use crate::value::{
-    GcHeader, InternPool, MetamethodError, ObjArray, ObjBoxedI64, ObjTable, ObjType, Value,
-    tostring_metamethod, val_from_i64,
+    GcHeader, InternPool, MetamethodError, ObjArray, ObjBoxedI64, ObjString, ObjTable, ObjType,
+    Value, tostring_metamethod, val_from_i64,
 };
 use crate::vm::{
     DebugState, ELARA_CAP_SAFE_DEFAULT, ELARA_CAP_STDIO, ELARA_CAP_SYS_ENV, ErrorState,
-    FiberStatus, ObjFiber, PreludeContext, PreludeRuntime, RaisedError, Vm,
+    FiberStatus, ObjFiber, ObjNativeFn, PreludeContext, PreludeRuntime, RaisedError, Vm,
 };
+
+pub type ElaraNativeFn = unsafe extern "C" fn(*mut ElaraState, *mut ElaraCallContext) -> FfiStatus;
+
+pub struct ElaraCallContext {
+    pub state: *mut ElaraState,
+    pub args: *const Value,
+    pub argc: u16,
+    pub result: Value,
+    pub userdata: *mut c_void,
+    pub error_payload: Option<Value>,
+}
+
+struct FfiNativeData {
+    state: *mut ElaraState,
+    function: ElaraNativeFn,
+    userdata: *mut c_void,
+}
+
+fn ffi_native_trampoline(
+    vm: &mut Vm<'_>,
+    args: &[Value],
+    data: usize,
+) -> Result<Value, RaisedError> {
+    if data == 0 {
+        return Err(RaisedError::runtime(
+            "Invalid native function descriptor",
+            Value::NIL,
+        ));
+    }
+    // SAFETY: `data` points to a descriptor owned by the live ElaraState.
+    let descriptor = unsafe { &*(data as *const FfiNativeData) };
+    let state = descriptor.state;
+    if state.is_null() {
+        return Err(RaisedError::runtime("Invalid native state", Value::NIL));
+    }
+    let args_pointer = if args.is_empty() {
+        core::ptr::null()
+    } else {
+        args.as_ptr()
+    };
+    let argc = u16::try_from(args.len()).unwrap_or(u16::MAX);
+    let mut context = ElaraCallContext {
+        state,
+        args: args_pointer,
+        argc,
+        result: Value::NIL,
+        userdata: descriptor.userdata,
+        error_payload: None,
+    };
+    // SAFETY: `state` is live; the previous context is restored before return.
+    let previous_context = unsafe { (*state).active_context };
+    // SAFETY: `state` is live and the pending error belongs to this call scope.
+    let previous_pending = unsafe { (*state).pending_error.take() };
+    // SAFETY: `context` lives on this stack frame for the duration of the call.
+    unsafe {
+        (*state).active_context = &mut context;
+    }
+    vm.c_boundary_depth = vm.c_boundary_depth.saturating_add(1);
+    // SAFETY: The host function pointer and context are valid for this call.
+    let status = unsafe { (descriptor.function)(state, &mut context) };
+    vm.c_boundary_depth = vm.c_boundary_depth.saturating_sub(1);
+    let context_error = context.error_payload.take();
+    // SAFETY: `state` is live; restore the previous call scope state.
+    let state_error = unsafe { (*state).pending_error.take() };
+    // SAFETY: `state` is live; restore the previous call scope state.
+    unsafe {
+        (*state).active_context = previous_context;
+        (*state).pending_error = previous_pending;
+    }
+    let internal_status: ElaraStatus = status.into();
+    if internal_status == ElaraStatus::Ok {
+        return Ok(context.result);
+    }
+    let explicit = context_error.or(state_error);
+    let (payload, message) = match explicit {
+        Some(value) => {
+            let message = if value.is_obj_type(ObjType::String) {
+                // SAFETY: The value tag was verified as ObjType::String.
+                let bytes = unsafe { (*value.as_obj().cast::<ObjString>()).as_bytes() };
+                String::from_utf8_lossy(bytes).into_owned()
+            } else if value.is_nil() {
+                "Native error".to_string()
+            } else {
+                String::new()
+            };
+            (value, message)
+        }
+        None => {
+            let value = vm.new_string(b"Native error").unwrap_or(Value::NIL);
+            (value, "Native error".to_string())
+        }
+    };
+    Err(RaisedError::at(internal_status, message, payload))
+}
 
 fn allocate_boxed_i64(
     alloc: &mut GcAllocator,
@@ -79,6 +174,10 @@ pub struct ElaraState {
     pub module_search_dirs: Vec<String>,
     pub module_anchor: Option<String>,
     pub type_names: Vec<CString>,
+    pub active_context: *mut ElaraCallContext,
+    pub pending_error: Option<Value>,
+    #[allow(clippy::vec_box)]
+    native_descriptors: Vec<Box<FfiNativeData>>,
 }
 
 impl ElaraState {
@@ -104,6 +203,43 @@ impl ElaraState {
             return Value::NIL;
         };
         Value::from_obj(string.cast::<GcHeader>(), ObjType::String)
+    }
+
+    pub fn new_native_value(&mut self, function: ElaraNativeFn, userdata: *mut c_void) -> Value {
+        let name = self.new_string_value(b"native");
+        if name.is_nil() {
+            return Value::NIL;
+        }
+        let state_pointer: *mut ElaraState = self;
+        let descriptor = Box::new(FfiNativeData {
+            state: state_pointer,
+            function,
+            userdata,
+        });
+        let data = (&*descriptor as *const FfiNativeData) as usize;
+        self.native_descriptors.push(descriptor);
+        let Some(raw) = self.alloc.alloc_bytes(size_of::<ObjNativeFn>()) else {
+            self.set_oom();
+            return Value::NIL;
+        };
+        let pointer = raw.as_ptr().cast::<ObjNativeFn>();
+        let gc_color = self.gc_color;
+        // SAFETY: `raw` is an aligned allocation of `size_of::<ObjNativeFn>()`
+        // bytes; linking it prepends a freshly initialized object to all_objects.
+        unsafe {
+            pointer.write(ObjNativeFn {
+                header: GcHeader::new(ObjType::NativeFn, gc_color),
+                function: ffi_native_trampoline,
+                data,
+                name: name.as_obj().cast::<ObjString>(),
+            });
+            (*pointer).header.next = self.all_objects;
+            self.all_objects = pointer.cast::<GcHeader>();
+            Value::from_obj(
+                NonNull::new_unchecked(pointer.cast::<GcHeader>()),
+                ObjType::NativeFn,
+            )
+        }
     }
 
     pub fn new_int_value(&mut self, value: i64) -> Value {
@@ -259,6 +395,9 @@ pub fn open_with_config_value(config: ElaraConfig) -> *mut ElaraState {
         module_search_dirs: Vec::new(),
         module_anchor: None,
         type_names: Vec::new(),
+        active_context: null_mut(),
+        pending_error: None,
+        native_descriptors: Vec::new(),
     });
     Box::into_raw(state)
 }

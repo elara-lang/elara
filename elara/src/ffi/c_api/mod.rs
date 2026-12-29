@@ -9,7 +9,9 @@ use crate::ffi::state::{
 };
 use crate::status::ElaraStatus;
 
+mod natives;
 mod values;
+pub use natives::*;
 pub use values::*;
 
 pub const ELARA_API_VERSION: u32 = 1;
@@ -41,6 +43,22 @@ impl From<ElaraStatus> for FfiStatus {
             ElaraStatus::ErrVerify => Self::ErrVerify,
             ElaraStatus::ErrModule => Self::ErrModule,
             ElaraStatus::ErrType => Self::ErrType,
+        }
+    }
+}
+
+impl From<FfiStatus> for ElaraStatus {
+    fn from(status: FfiStatus) -> Self {
+        match status {
+            FfiStatus::Ok => Self::Ok,
+            FfiStatus::Yield => Self::Yield,
+            FfiStatus::ErrSyntax => Self::ErrSyntax,
+            FfiStatus::ErrRuntime => Self::ErrRuntime,
+            FfiStatus::ErrOom => Self::ErrOom,
+            FfiStatus::ErrGas => Self::ErrGas,
+            FfiStatus::ErrVerify => Self::ErrVerify,
+            FfiStatus::ErrModule => Self::ErrModule,
+            FfiStatus::ErrType => Self::ErrType,
         }
     }
 }

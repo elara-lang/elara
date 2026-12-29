@@ -833,6 +833,9 @@ impl<'a> Vm<'a> {
                     set_reg(regs, a, array)?;
                 }
                 OP_YIELD => {
+                    if self.c_boundary_depth > 0 {
+                        return Err(self.runtime_error("Cannot yield across C-FFI call boundary"));
+                    }
                     let value = if b != 0 { reg(regs, a)? } else { Value::NIL };
                     return Err(RaisedError::at(
                         ElaraStatus::Yield,

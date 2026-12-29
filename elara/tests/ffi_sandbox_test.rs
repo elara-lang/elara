@@ -1,11 +1,13 @@
 use core::ffi::{CStr, c_void};
-use core::ptr::null_mut;
+use core::ptr::{null, null_mut};
 use std::process::Command;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
-use elara::ffi::ElaraConfig;
+use elara::ffi::{ElaraCallContext, ElaraConfig, ElaraState, FfiStatus};
 use elara::gc::default_alloc_fn;
-use elara::vm::{ELARA_CAP_SAFE_DEFAULT, ELARA_CAP_STDIO, ELARA_CAP_SYS_ENV};
+use elara::status::ElaraStatus;
+use elara::value::{ObjString, ObjType, Value};
+use elara::vm::{ELARA_CAP_SAFE_DEFAULT, ELARA_CAP_STDIO, ELARA_CAP_SYS_ENV, Vm};
 
 mod common;
 mod stdlib_cases;
@@ -254,6 +256,162 @@ fn ffi_containers_strings_conversions_and_type_predicates_validate_arguments() {
         elara_array_push(null_mut(), array, small_int),
         FfiStatus::ErrRuntime
     );
+    elara::elara_close(state);
+}
+
+static NATIVE_CALLS: AtomicUsize = AtomicUsize::new(0);
+static NATIVE_ARGC: AtomicUsize = AtomicUsize::new(0);
+static NATIVE_ARG0: AtomicU64 = AtomicU64::new(0);
+static NATIVE_ARG1: AtomicU64 = AtomicU64::new(0);
+static NATIVE_OUT_OF_RANGE_NIL: AtomicBool = AtomicBool::new(false);
+static NATIVE_USERDATA: AtomicUsize = AtomicUsize::new(0);
+
+unsafe extern "C" fn native_inspect(
+    _state: *mut ElaraState,
+    context: *mut ElaraCallContext,
+) -> FfiStatus {
+    NATIVE_CALLS.fetch_add(1, Ordering::SeqCst);
+    NATIVE_ARGC.store(elara::elara_argc(context) as usize, Ordering::SeqCst);
+    NATIVE_ARG0.store(elara::elara_arg(context, 0).0, Ordering::SeqCst);
+    NATIVE_ARG1.store(elara::elara_arg(context, 1).0, Ordering::SeqCst);
+    NATIVE_OUT_OF_RANGE_NIL.store(elara::elara_arg(context, 99).is_nil(), Ordering::SeqCst);
+    NATIVE_USERDATA.store(
+        elara::elara_context_userdata(context) as usize,
+        Ordering::SeqCst,
+    );
+    FfiStatus::Ok
+}
+
+unsafe extern "C" fn native_sum(
+    state: *mut ElaraState,
+    context: *mut ElaraCallContext,
+) -> FfiStatus {
+    let mut ok0 = false;
+    let mut ok1 = false;
+    let first = elara::elara_to_int(state, elara::elara_arg(context, 0), &mut ok0);
+    let second = elara::elara_to_int(state, elara::elara_arg(context, 1), &mut ok1);
+    if !ok0 || !ok1 {
+        return FfiStatus::ErrType;
+    }
+    elara::elara_return(context, elara::elara_val_int(state, first + second));
+    FfiStatus::Ok
+}
+
+unsafe extern "C" fn native_requires_two(
+    state: *mut ElaraState,
+    context: *mut ElaraCallContext,
+) -> FfiStatus {
+    if elara::elara_argc(context) != 2 {
+        let message = b"expected 2 arguments";
+        let text = elara::elara_val_string(state, message.as_ptr().cast(), message.len());
+        elara::elara_set_error(state, text);
+        return FfiStatus::ErrRuntime;
+    }
+    elara::elara_return(context, elara::elara_arg(context, 0));
+    FfiStatus::Ok
+}
+
+unsafe extern "C" fn native_default_error(
+    _state: *mut ElaraState,
+    _context: *mut ElaraCallContext,
+) -> FfiStatus {
+    FfiStatus::ErrRuntime
+}
+
+unsafe extern "C" fn native_custom_error(
+    state: *mut ElaraState,
+    _context: *mut ElaraCallContext,
+) -> FfiStatus {
+    let message = b"boom";
+    let payload = elara::elara_val_string(state, message.as_ptr().cast(), message.len());
+    elara::elara_set_error(state, payload);
+    FfiStatus::ErrType
+}
+
+unsafe extern "C" fn native_gas_error(
+    _state: *mut ElaraState,
+    _context: *mut ElaraCallContext,
+) -> FfiStatus {
+    FfiStatus::ErrGas
+}
+
+fn error_payload_text(value: Value) -> String {
+    assert!(value.is_obj_type(ObjType::String));
+    // SAFETY: The value tag was verified as ObjType::String.
+    let bytes = unsafe { (*value.as_obj().cast::<ObjString>()).as_bytes() };
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+#[test]
+fn ffi_native_functions_receive_zero_based_args_set_results_and_errors() {
+    let state = elara::elara_open();
+    assert!(!state.is_null());
+    let sentinel = 0x1234usize as *mut c_void;
+    let arg0 = elara::elara_val_int(state, 10);
+    let arg1 = elara::elara_val_int(state, 32);
+    let inspect = elara::elara_val_native_fn(state, Some(native_inspect), sentinel);
+    let sum = elara::elara_val_native_fn(state, Some(native_sum), sentinel);
+    let requires_two = elara::elara_val_native_fn(state, Some(native_requires_two), sentinel);
+    let default_error = elara::elara_val_native_fn(state, Some(native_default_error), sentinel);
+    let custom_error = elara::elara_val_native_fn(state, Some(native_custom_error), sentinel);
+    let gas_error = elara::elara_val_native_fn(state, Some(native_gas_error), sentinel);
+    assert!(elara::elara_is_function(state, sum));
+    assert!(elara::elara_val_native_fn(state, None, null_mut()).is_nil());
+    assert_eq!(elara::elara_argc(null()), 0);
+    assert!(elara::elara_arg(null(), 0).is_nil());
+    assert!(elara::elara_context_userdata(null()).is_null());
+    elara::elara_return(null_mut(), arg0);
+    elara::elara_set_error(null_mut(), arg0);
+
+    NATIVE_CALLS.store(0, Ordering::SeqCst);
+    {
+        // SAFETY: `state` was returned by `elara_open` and remains open.
+        let state_ref = unsafe { &mut *state };
+        let mut vm = Vm::new(
+            &mut state_ref.alloc,
+            &mut state_ref.all_objects,
+            &mut state_ref.pool,
+            state_ref.gc_color,
+        );
+        let inspected = vm.execute(inspect, &[arg0, arg1]).expect("inspect native");
+        assert!(inspected.is_nil());
+        assert_eq!(NATIVE_CALLS.load(Ordering::SeqCst), 1);
+        assert_eq!(NATIVE_ARGC.load(Ordering::SeqCst), 2);
+        assert_eq!(NATIVE_ARG0.load(Ordering::SeqCst), arg0.0);
+        assert_eq!(NATIVE_ARG1.load(Ordering::SeqCst), arg1.0);
+        assert!(NATIVE_OUT_OF_RANGE_NIL.load(Ordering::SeqCst));
+        assert_eq!(NATIVE_USERDATA.load(Ordering::SeqCst), sentinel as usize);
+
+        let summed = vm.execute(sum, &[arg0, arg1]).expect("sum native");
+        assert_eq!(summed.to_i64(), Some(42));
+
+        let arity_error = vm.execute(requires_two, &[arg0]).expect_err("arity error");
+        assert_eq!(arity_error.status, ElaraStatus::ErrRuntime);
+        assert_eq!(
+            error_payload_text(arity_error.payload),
+            "expected 2 arguments"
+        );
+        let requires = vm.execute(requires_two, &[arg0, arg1]).expect("two args");
+        assert_eq!(requires.to_i64(), Some(10));
+
+        let default = vm
+            .execute(default_error, &[])
+            .expect_err("default native error");
+        assert_eq!(default.status, ElaraStatus::ErrRuntime);
+        assert_eq!(default.message, "Native error");
+        assert_eq!(error_payload_text(default.payload), "Native error");
+
+        let custom = vm
+            .execute(custom_error, &[])
+            .expect_err("custom native error");
+        assert_eq!(custom.status, ElaraStatus::ErrType);
+        assert_eq!(custom.message, "boom");
+        assert_eq!(error_payload_text(custom.payload), "boom");
+
+        let gas = vm.execute(gas_error, &[]).expect_err("gas native error");
+        assert_eq!(gas.status, ElaraStatus::ErrGas);
+        assert!(!elara::vm::is_catchable_status(gas.status));
+    }
     elara::elara_close(state);
 }
 
