@@ -5,8 +5,8 @@ use crate::gc::{gc_barrier_back_val, gc_barrier_forward};
 use crate::status::ElaraStatus;
 use crate::types::value_type_name;
 use crate::value::{
-    GcHeader, ObjEnum, ObjEnumType, ObjString, ObjStruct, ObjStructType, ObjTable, ObjType,
-    TableError, Value, array_contains, array_get, array_len, array_set, metamethods,
+    GcHeader, ObjEnum, ObjEnumType, ObjString, ObjStruct, ObjStructType, ObjTable, ObjTuple,
+    ObjType, TableError, Value, array_contains, array_get, array_len, array_set, metamethods,
     table_contains, table_get, table_len, table_set,
 };
 
@@ -357,6 +357,22 @@ impl Vm<'_> {
     ) -> Result<Value, RaisedError> {
         if container.is_obj_type(ObjType::Array) {
             return array_get(container, index).map_err(map_array_error);
+        }
+        if container.is_obj_type(ObjType::Tuple) {
+            if !index.is_int() {
+                return Err(self.runtime_error(format!(
+                    "Tuple index must be an int, got {}",
+                    value_type_name(index)
+                )));
+            }
+            let offset = index.to_i64().unwrap_or(0);
+            let pointer = container.as_obj().cast::<ObjTuple>();
+            // SAFETY: The value tag was verified as ObjType::Tuple.
+            let tuple = unsafe { &*pointer };
+            if offset < 0 || offset >= i64::from(tuple.len) {
+                return Ok(Value::NIL);
+            }
+            return Ok(tuple.values()[offset as usize]);
         }
         if container.is_obj_type(ObjType::Table) {
             return self.table_get_value(container, index, 0);

@@ -1,0 +1,40 @@
+type Point = struct { x: int, y: int }
+type Shape = enum { Circle(radius: int), Empty }
+
+fn Point:norm() -> int {
+    return self.x * self.x + self.y * self.y
+}
+
+fn explode(left: any, right: any) -> any {
+    return left + right
+}
+
+let point = Point { x: 3, y: 4 }
+let norm = point:norm()
+let (left, right) = (10, 20)
+print("point=({point.x}, {point.y}) norm={norm} tuple={left},{right}")
+
+let numbers = [10, 20, 30]
+let head = match numbers {
+    [first, ..] if first == 10 => first,
+    _ => 0,
+}
+let total = match (3, 4) {
+    (a, b) if a < b => a + b,
+    (a, b) => a - b,
+}
+let point_label = match point {
+    Point { x, y } if x > y => "x={x}:y={y}",
+    Point { x, y } => "y={y}:x={x}",
+    _ => "none",
+}
+let shape = Shape.Circle(7)
+let shape_label = match shape {
+    Shape.Circle(radius) => "circle={radius}",
+    Shape.Empty => "empty",
+}
+print("match head={head} total={total} point={point_label} shape={shape_label}")
+
+let (ok, message) = pcall(explode, 1, "boom")
+assert(not ok)
+print("pcall ok={ok} message={message}")
