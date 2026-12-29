@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use crate::ast::{AssignOp, BindingKind, Span};
+use crate::ast::{AssignOp, BindingKind, Span, TypeExpr};
 
 use super::interface::ModuleInterface;
 
@@ -58,6 +58,25 @@ pub struct CompiledBinding {
     pub initialized_to_nil: bool,
     pub scope_depth: u32,
     pub fresh_per_iteration: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TypeCheckBoundary {
+    BindingInit,
+    BindingAssign,
+    PatternBinding,
+    FunctionParam,
+    FunctionReturn,
+    StructField,
+    EnumPayload,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CompiledTypeCheck {
+    pub boundary: TypeCheckBoundary,
+    pub register: Option<u8>,
+    pub annotation: TypeExpr,
+    pub span: Span,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -323,6 +342,7 @@ pub struct CompiledFunction {
     pub closes: Vec<CompiledClose>,
     pub calls: Vec<CompiledCall>,
     pub pcalls: Vec<CompiledPcall>,
+    pub type_checks: Vec<CompiledTypeCheck>,
     pub register_count: u8,
 }
 
@@ -397,6 +417,7 @@ pub struct CompiledModule {
     pub closes: Vec<CompiledClose>,
     pub calls: Vec<CompiledCall>,
     pub pcalls: Vec<CompiledPcall>,
+    pub type_checks: Vec<CompiledTypeCheck>,
     pub register_count: u8,
     pub exports_register: u8,
     pub epilogue: CompiledReturn,

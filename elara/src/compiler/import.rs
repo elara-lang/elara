@@ -221,6 +221,7 @@ impl Compiler {
                             kind: SymbolKind::Let,
                             register: Some(register),
                             const_value: None,
+                            annotation: None,
                         },
                     );
                     self.record_binding(CompiledBinding {

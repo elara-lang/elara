@@ -1,13 +1,14 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ast::{
     AssignOp, BindingKind, Block, EnumPatternPayload, Expr, ExprKind, FnDecl, MatchArmBody,
-    MatchExpr, Pattern, PatternKind, Span, Stmt, StmtKind, VarDecl,
+    MatchExpr, Pattern, PatternKind, Span, Stmt, StmtKind, TypeExpr, VarDecl,
 };
 
 use super::{
     AssignmentStep, CompileError, CompiledAssignment, CompiledBinding, CompiledBlockValue,
-    CompiledPlace, CompiledPlaceKind, Compiler, Symbol, SymbolKind, validate_pattern,
+    CompiledPlace, CompiledPlaceKind, CompiledTypeCheck, Compiler, Symbol, SymbolKind,
+    TypeCheckBoundary, validate_pattern,
 };
 
 impl Compiler {
@@ -110,6 +111,7 @@ impl Compiler {
                     kind: SymbolKind::Function,
                     register: None,
                     const_value: None,
+                    annotation: None,
                 },
             );
         }
@@ -122,6 +124,7 @@ impl Compiler {
             &decl.params,
             &decl.body,
             decl.method_type.as_deref(),
+            decl.return_type.as_ref(),
         )
     }
 
@@ -158,11 +161,21 @@ impl Compiler {
         let const_value = eval_result?;
         let mutable = var.kind == BindingKind::Var;
         let scope_depth = self.current_scope_depth();
+        let simple_ident = matches!(var.pattern.kind, PatternKind::Ident { .. });
+        let mut pattern_annotations = BTreeMap::new();
+        collect_pattern_annotations(&var.pattern, &mut pattern_annotations);
         for (name, span) in names {
             let (register, value) = match var.kind {
                 BindingKind::Const => (None, const_value.clone()),
                 BindingKind::Let | BindingKind::Var => (Some(self.allocate_register(span)?), None),
             };
+            let annotation = pattern_annotations.get(&name).cloned().or_else(|| {
+                if simple_ident {
+                    var.type_ann.clone()
+                } else {
+                    None
+                }
+            });
             let symbol_kind = match var.kind {
                 BindingKind::Let => SymbolKind::Let,
                 BindingKind::Var => SymbolKind::Var,
@@ -174,8 +187,22 @@ impl Compiler {
                     kind: symbol_kind,
                     register,
                     const_value: value.clone(),
+                    annotation: annotation.clone(),
                 },
             );
+            if let (Some(annotation), Some(register)) = (annotation, register) {
+                let boundary = if simple_ident {
+                    TypeCheckBoundary::BindingInit
+                } else {
+                    TypeCheckBoundary::PatternBinding
+                };
+                self.record_type_check(CompiledTypeCheck {
+                    boundary,
+                    register: Some(register),
+                    annotation,
+                    span,
+                });
+            }
             self.record_binding(CompiledBinding {
                 name,
                 kind: var.kind,
@@ -224,6 +251,16 @@ impl Compiler {
                 }
                 self.analyze_expr(value)?;
                 let value_info = self.compile_expr_info(value)?;
+                if let (Some(annotation), Some(register)) =
+                    (symbol.annotation.clone(), symbol.register)
+                {
+                    self.record_type_check(CompiledTypeCheck {
+                        boundary: TypeCheckBoundary::BindingAssign,
+                        register: Some(register),
+                        annotation,
+                        span: value.span,
+                    });
+                }
                 let place = CompiledPlace {
                     kind: CompiledPlaceKind::Binding {
                         name: name.clone(),
@@ -332,6 +369,8 @@ impl Compiler {
         validate_pattern(pattern, &self.types)?;
         let mut names = Vec::new();
         collect_pattern_names(pattern, &mut names);
+        let mut pattern_annotations = BTreeMap::new();
+        collect_pattern_annotations(pattern, &mut pattern_annotations);
         let mut seen = BTreeSet::new();
         for (name, span) in names {
             if !seen.insert(name.clone()) || self.current_scope_contains(&name) {
@@ -341,14 +380,24 @@ impl Compiler {
                 ));
             }
             let register = self.allocate_register(span)?;
+            let annotation = pattern_annotations.get(&name).cloned();
             self.insert_symbol_current(
-                name,
+                name.clone(),
                 Symbol {
                     kind: SymbolKind::Let,
                     register: Some(register),
                     const_value: None,
+                    annotation: annotation.clone(),
                 },
             );
+            if let Some(annotation) = annotation {
+                self.record_type_check(CompiledTypeCheck {
+                    boundary: TypeCheckBoundary::PatternBinding,
+                    register: Some(register),
+                    annotation,
+                    span,
+                });
+            }
         }
         Ok(())
     }
@@ -420,6 +469,53 @@ pub(super) fn collect_pattern_names(pattern: &Pattern, names: &mut Vec<(String, 
         PatternKind::Or(alternatives) => {
             if let Some(first) = alternatives.first() {
                 collect_pattern_names(first, names);
+            }
+        }
+        PatternKind::Wildcard | PatternKind::Literal(_) => {}
+    }
+}
+
+fn collect_pattern_annotations(pattern: &Pattern, annotations: &mut BTreeMap<String, TypeExpr>) {
+    match &pattern.kind {
+        PatternKind::Ident { name, ty } => {
+            if let Some(ty) = ty {
+                annotations.insert(name.clone(), ty.clone());
+            }
+        }
+        PatternKind::Tuple(elements) => {
+            for element in elements {
+                collect_pattern_annotations(element, annotations);
+            }
+        }
+        PatternKind::Array { elements, rest } => {
+            for element in elements {
+                collect_pattern_annotations(element, annotations);
+            }
+            if let Some(Some(_)) = rest {
+                // Rest bindings have no annotation.
+            }
+        }
+        PatternKind::Struct { fields, .. } => {
+            for field in fields {
+                collect_pattern_annotations(&field.pattern, annotations);
+            }
+        }
+        PatternKind::Enum { payload, .. } => match payload {
+            EnumPatternPayload::Unit => {}
+            EnumPatternPayload::Tuple(elements) => {
+                for element in elements {
+                    collect_pattern_annotations(element, annotations);
+                }
+            }
+            EnumPatternPayload::Struct { fields, .. } => {
+                for field in fields {
+                    collect_pattern_annotations(&field.pattern, annotations);
+                }
+            }
+        },
+        PatternKind::Or(alternatives) => {
+            for alternative in alternatives {
+                collect_pattern_annotations(alternative, annotations);
             }
         }
         PatternKind::Wildcard | PatternKind::Literal(_) => {}

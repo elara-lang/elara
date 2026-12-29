@@ -2,7 +2,8 @@ use crate::ast::{BindingKind, DeferBody, DeferStmt, Expr, ExprKind, FnBody, FnPa
 
 use super::stmt::collect_pattern_names;
 use super::{
-    CompileError, CompiledClose, CompiledDefer, CompiledDeferKind, CompiledReturn, Compiler,
+    CompileError, CompiledClose, CompiledDefer, CompiledDeferKind, CompiledExprKind,
+    CompiledReturn, CompiledTypeCheck, Compiler, TypeCheckBoundary,
 };
 
 impl Compiler {
@@ -27,6 +28,18 @@ impl Compiler {
                 ExprKind::Call { .. } | ExprKind::MethodCall { .. }
             )
         });
+        if let Some(annotation) = self.current_return_annotation.clone() {
+            let register = value_info.as_ref().and_then(|info| match &info.kind {
+                CompiledExprKind::Local { register, .. } => *register,
+                _ => None,
+            });
+            self.record_type_check(CompiledTypeCheck {
+                boundary: TypeCheckBoundary::FunctionReturn,
+                register,
+                annotation,
+                span,
+            });
+        }
         let defer_order = self.collect_defers_for_exit(boundary);
         let close_register = self.first_register_for_defers(&defer_order);
         self.record_return(CompiledReturn {
@@ -53,7 +66,7 @@ impl Compiler {
                     span: defer.span,
                 };
                 let body = FnBody::Block(block.clone());
-                self.compile_function(&function, &params, &body, None)?;
+                self.compile_function(&function, &params, &body, None, None)?;
                 self.register_defer_with_id(
                     id,
                     CompiledDeferKind::Block { function, register },

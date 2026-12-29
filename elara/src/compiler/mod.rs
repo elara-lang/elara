@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::ast::{ExportItem, FnBody, FnParams, Module, Span, StmtKind};
+use crate::ast::{ExportItem, FnBody, FnParams, Module, Span, StmtKind, TypeExpr};
 use crate::status::ElaraStatus;
 use crate::types::decl::{ModuleTypes, TypeDeclKind, is_builtin_type};
 use crate::types::info::TypeTag;
@@ -64,8 +64,8 @@ pub use ir::{
     CompiledImportBinding, CompiledImportBindingKind, CompiledIterableBinding,
     CompiledIterableBindings, CompiledLoop, CompiledLoopControl, CompiledLoopKind, CompiledModule,
     CompiledPcall, CompiledPlace, CompiledPlaceKind, CompiledRangeBinding, CompiledReturn,
-    ConstValue, LoopControlKind, MODULE_EXPORTS_REGISTER, MODULE_FIRST_LOCAL_REGISTER, PcallKind,
-    Truthiness,
+    CompiledTypeCheck, ConstValue, LoopControlKind, MODULE_EXPORTS_REGISTER,
+    MODULE_FIRST_LOCAL_REGISTER, PcallKind, Truthiness, TypeCheckBoundary,
 };
 pub use iterable::{IterableError, IterableItem, IterableIterator, IterableValue};
 pub use loader::{
@@ -112,6 +112,7 @@ pub(super) struct Symbol {
     pub(super) kind: SymbolKind,
     pub(super) register: Option<u8>,
     pub(super) const_value: Option<ConstValue>,
+    pub(super) annotation: Option<TypeExpr>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -143,6 +144,7 @@ pub(super) struct Compiler {
     pub(super) module_closes: Vec<CompiledClose>,
     pub(super) module_calls: Vec<CompiledCall>,
     pub(super) module_pcalls: Vec<CompiledPcall>,
+    pub(super) module_type_checks: Vec<CompiledTypeCheck>,
     pub(super) module_hoisted_functions: BTreeSet<String>,
     pub(super) module_exports: Vec<CompiledExport>,
     pub(super) module_imports: Vec<CompiledImport>,
@@ -151,6 +153,7 @@ pub(super) struct Compiler {
     pub(super) current_function: Option<usize>,
     pub(super) current_function_scope: Option<usize>,
     pub(super) current_method: Option<String>,
+    pub(super) current_return_annotation: Option<TypeExpr>,
     pub(super) loop_stack: Vec<u32>,
     pub(super) loop_scope_stack: Vec<usize>,
     pub(super) next_loop_id: u32,
@@ -256,6 +259,7 @@ fn compile_module_internal(
         closes: compiler.module_closes,
         calls: compiler.module_calls,
         pcalls: compiler.module_pcalls,
+        type_checks: compiler.module_type_checks,
         register_count: compiler.register_high_water,
         exports_register: MODULE_EXPORTS_REGISTER,
         epilogue,
@@ -301,6 +305,7 @@ impl Compiler {
             module_closes: Vec::new(),
             module_calls: Vec::new(),
             module_pcalls: Vec::new(),
+            module_type_checks: Vec::new(),
             module_hoisted_functions: BTreeSet::new(),
             module_exports: Vec::new(),
             module_imports: Vec::new(),
@@ -309,6 +314,7 @@ impl Compiler {
             current_function: None,
             current_function_scope: None,
             current_method: None,
+            current_return_annotation: None,
             loop_stack: Vec::new(),
             loop_scope_stack: Vec::new(),
             next_loop_id: 0,
@@ -345,6 +351,7 @@ impl Compiler {
                         kind: SymbolKind::Function,
                         register: None,
                         const_value: None,
+                        annotation: None,
                     },
                 );
                 self.module_hoisted_functions.insert(decl.name.clone());
@@ -601,12 +608,21 @@ impl Compiler {
         }
     }
 
+    pub(super) fn record_type_check(&mut self, check: CompiledTypeCheck) {
+        if let Some(index) = self.current_function {
+            self.functions[index].type_checks.push(check);
+        } else {
+            self.module_type_checks.push(check);
+        }
+    }
+
     pub(super) fn compile_function(
         &mut self,
         name: &str,
         params: &FnParams,
         body: &FnBody,
         method_type: Option<&str>,
+        return_type: Option<&TypeExpr>,
     ) -> Result<(), CompileError> {
         let function_index = self.functions.len();
         let fixed_params = u8::try_from(params.params.len())
@@ -628,6 +644,7 @@ impl Compiler {
             closes: Vec::new(),
             calls: Vec::new(),
             pcalls: Vec::new(),
+            type_checks: Vec::new(),
             register_count: 0,
         });
         let saved_next = self.next_register;
@@ -635,7 +652,9 @@ impl Compiler {
         let saved_current = self.current_function;
         let saved_function_scope = self.current_function_scope;
         let saved_method = self.current_method.clone();
+        let saved_return_annotation = self.current_return_annotation.clone();
         self.current_function = Some(function_index);
+        self.current_return_annotation = return_type.cloned();
         self.push_scope();
         self.current_function_scope = Some(self.scopes.len() - 1);
         if let Some(method_type) = method_type {
@@ -659,8 +678,17 @@ impl Compiler {
                     kind: SymbolKind::Let,
                     register: Some(register),
                     const_value: None,
+                    annotation: param.ty.clone(),
                 },
             );
+            if let Some(annotation) = &param.ty {
+                self.record_type_check(CompiledTypeCheck {
+                    boundary: TypeCheckBoundary::FunctionParam,
+                    register: Some(register),
+                    annotation: annotation.clone(),
+                    span: param.span,
+                });
+            }
         }
         if let Some(variadic) = &params.variadic {
             if !seen.insert(variadic.name.clone()) {
@@ -689,8 +717,17 @@ impl Compiler {
                     kind: SymbolKind::Let,
                     register: Some(register),
                     const_value: None,
+                    annotation: variadic.ty.clone(),
                 },
             );
+            if let Some(annotation) = &variadic.ty {
+                self.record_type_check(CompiledTypeCheck {
+                    boundary: TypeCheckBoundary::FunctionParam,
+                    register: Some(register),
+                    annotation: annotation.clone(),
+                    span: variadic.span,
+                });
+            }
         }
 
         let saved_loops = core::mem::take(&mut self.loop_stack);
@@ -712,6 +749,7 @@ impl Compiler {
         self.current_function = saved_current;
         self.current_function_scope = saved_function_scope;
         self.current_method = saved_method;
+        self.current_return_annotation = saved_return_annotation;
         self.next_register = saved_next;
         self.register_high_water = saved_high;
         self.functions[function_index].register_count = function_high;
@@ -728,6 +766,7 @@ fn prelude_scope() -> Scope {
                 kind: SymbolKind::Prelude,
                 register: None,
                 const_value: None,
+                annotation: None,
             },
         );
     }

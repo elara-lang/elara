@@ -124,9 +124,13 @@ impl Compiler {
                 }
                 Ok(())
             }
-            ExprKind::Function(literal) => {
-                self.compile_function("<anonymous>", &literal.params, &literal.body, None)
-            }
+            ExprKind::Function(literal) => self.compile_function(
+                "<anonymous>",
+                &literal.params,
+                &literal.body,
+                None,
+                literal.return_type.as_ref(),
+            ),
             ExprKind::If(if_expr) => self.analyze_if_expr(if_expr),
             ExprKind::Match(match_expr) => self.analyze_match_expr(match_expr),
             ExprKind::Block(block) => self.analyze_block(block),

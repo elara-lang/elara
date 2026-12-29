@@ -188,6 +188,7 @@ impl Compiler {
                     kind: SymbolKind::Let,
                     register: Some(register),
                     const_value: None,
+                    annotation: None,
                 },
             );
             bindings.push(CompiledIterableBinding {
@@ -211,7 +212,7 @@ impl Compiler {
                 fallback_span,
             ));
         };
-        let PatternKind::Ident { name, .. } = &pattern.kind else {
+        let PatternKind::Ident { name, ty } = &pattern.kind else {
             return Err(CompileError::syntax(
                 "Range loop variable must be an identifier",
                 pattern.span,
@@ -230,6 +231,7 @@ impl Compiler {
                 kind: SymbolKind::Let,
                 register: Some(register),
                 const_value: None,
+                annotation: ty.clone(),
             },
         );
         Ok(CompiledRangeBinding {
