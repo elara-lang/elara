@@ -42,9 +42,9 @@ pub use destructure::{
 pub use error::CompileError;
 pub use ir::{
     AssignmentStep, CallStep, CompiledArgument, CompiledAssignment, CompiledBinding,
-    CompiledBlockValue, CompiledBranch, CompiledCall, CompiledCapture, CompiledDefer,
-    CompiledDeferKind, CompiledElseBranch, CompiledExpr, CompiledExprKind, CompiledFunction,
-    CompiledIf, CompiledIterableBinding, CompiledIterableBindings, CompiledLoop,
+    CompiledBlockValue, CompiledBranch, CompiledCall, CompiledCapture, CompiledClose,
+    CompiledDefer, CompiledDeferKind, CompiledElseBranch, CompiledExpr, CompiledExprKind,
+    CompiledFunction, CompiledIf, CompiledIterableBinding, CompiledIterableBindings, CompiledLoop,
     CompiledLoopControl, CompiledLoopKind, CompiledModule, CompiledPlace, CompiledPlaceKind,
     CompiledRangeBinding, CompiledReturn, ConstValue, LoopControlKind, Truthiness,
 };
@@ -108,6 +108,7 @@ pub(super) struct Compiler {
     pub(super) module_loop_controls: Vec<CompiledLoopControl>,
     pub(super) module_defers: Vec<CompiledDefer>,
     pub(super) module_returns: Vec<CompiledReturn>,
+    pub(super) module_closes: Vec<CompiledClose>,
     pub(super) module_calls: Vec<CompiledCall>,
     pub(super) module_hoisted_functions: BTreeSet<String>,
     pub(super) functions: Vec<CompiledFunction>,
@@ -148,6 +149,7 @@ pub fn compile_module(module: &Module) -> Result<CompiledModule, CompileError> {
         loop_controls: compiler.module_loop_controls,
         defers: compiler.module_defers,
         returns: compiler.module_returns,
+        closes: compiler.module_closes,
         calls: compiler.module_calls,
         register_count: compiler.register_high_water,
     })
@@ -166,6 +168,7 @@ impl Compiler {
             module_loop_controls: Vec::new(),
             module_defers: Vec::new(),
             module_returns: Vec::new(),
+            module_closes: Vec::new(),
             module_calls: Vec::new(),
             module_hoisted_functions: BTreeSet::new(),
             functions: Vec::new(),
@@ -436,6 +439,14 @@ impl Compiler {
         }
     }
 
+    pub(super) fn record_close(&mut self, close: CompiledClose) {
+        if let Some(index) = self.current_function {
+            self.functions[index].closes.push(close);
+        } else {
+            self.module_closes.push(close);
+        }
+    }
+
     pub(super) fn record_call(&mut self, call: CompiledCall) {
         if let Some(index) = self.current_function {
             self.functions[index].calls.push(call);
@@ -468,6 +479,7 @@ impl Compiler {
             loop_controls: Vec::new(),
             defers: Vec::new(),
             returns: Vec::new(),
+            closes: Vec::new(),
             calls: Vec::new(),
             register_count: 0,
         });

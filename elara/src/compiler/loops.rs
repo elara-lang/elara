@@ -154,11 +154,13 @@ impl Compiler {
             .last()
             .map(|boundary| self.collect_defers_for_exit(*boundary))
             .unwrap_or_default();
+        let close_register = self.first_register_for_defers(&defer_order);
         self.record_loop_control(CompiledLoopControl {
             kind,
             target_loop,
             span,
             defer_order,
+            close_register,
         });
         Ok(())
     }

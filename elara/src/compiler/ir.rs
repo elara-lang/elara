@@ -179,6 +179,16 @@ pub struct CompiledLoopControl {
     pub target_loop: u32,
     pub span: Span,
     pub defer_order: Vec<u32>,
+    pub close_register: Option<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CompiledClose {
+    pub first_register: Option<u8>,
+    pub defer_order: Vec<u32>,
+    pub span: Span,
+    pub loop_id: Option<u32>,
+    pub per_iteration: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -199,6 +209,7 @@ pub struct CompiledReturn {
     pub value: Option<CompiledExpr>,
     pub span: Span,
     pub defer_order: Vec<u32>,
+    pub close_register: Option<u8>,
     pub direct_call: bool,
     pub tail_call: bool,
 }
@@ -286,6 +297,7 @@ pub struct CompiledFunction {
     pub loop_controls: Vec<CompiledLoopControl>,
     pub defers: Vec<CompiledDefer>,
     pub returns: Vec<CompiledReturn>,
+    pub closes: Vec<CompiledClose>,
     pub calls: Vec<CompiledCall>,
     pub register_count: u8,
 }
@@ -312,6 +324,7 @@ pub struct CompiledModule {
     pub loop_controls: Vec<CompiledLoopControl>,
     pub defers: Vec<CompiledDefer>,
     pub returns: Vec<CompiledReturn>,
+    pub closes: Vec<CompiledClose>,
     pub calls: Vec<CompiledCall>,
     pub register_count: u8,
 }
