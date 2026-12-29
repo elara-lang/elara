@@ -20,6 +20,33 @@ struct FfiCompileLoader {
     state: *mut ElaraState,
 }
 
+pub(crate) fn validate_module_path(specifier: &str) -> Result<(), (ElaraStatus, String)> {
+    if specifier.is_empty()
+        || specifier.contains('\\')
+        || specifier
+            .split('/')
+            .any(|segment| segment == "." || segment == "..")
+    {
+        return Err((
+            ElaraStatus::ErrModule,
+            "Module path traversal rejected".to_string(),
+        ));
+    }
+    if specifier.starts_with('/') {
+        return Err((
+            ElaraStatus::ErrModule,
+            format!("Module path is absolute: '{specifier}'"),
+        ));
+    }
+    if specifier.contains('\0') {
+        return Err((
+            ElaraStatus::ErrModule,
+            "Invalid module specifier".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 fn loader_error(status: ElaraStatus, message: impl Into<String>) -> CompileError {
     CompileError {
         status,
@@ -59,6 +86,7 @@ fn verified_interface_to_module_interface(
 
 impl ModuleLoader for FfiCompileLoader {
     fn load(&mut self, key: &str) -> Result<Option<ModuleSource>, CompileError> {
+        validate_module_path(key).map_err(|(status, message)| loader_error(status, message))?;
         // SAFETY: The state pointer is valid for the duration of compilation.
         let state = unsafe { &mut *self.state };
         if state.native_modules.contains_key(key) {
