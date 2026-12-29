@@ -31,15 +31,6 @@ impl ElaraState {
     }
 }
 
-fn module_error_payload_text(value: Value) -> String {
-    if !value.is_obj_type(ObjType::String) {
-        return String::new();
-    }
-    // SAFETY: The value tag was verified as ObjType::String.
-    let bytes = unsafe { (*value.as_obj().cast::<crate::value::ObjString>()).as_bytes() };
-    String::from_utf8_lossy(bytes).into_owned()
-}
-
 impl ElaraState {
     fn execute_inner(
         &mut self,
@@ -260,6 +251,7 @@ impl ElaraState {
             if let Some(frame) = frame {
                 self.module_frames.push(frame);
             }
+            self.clear_host_callback_error();
             // SAFETY: The opener pointer belongs to the host and the exports slot is valid.
             let status = unsafe { open(self as *mut ElaraState, ud, &mut exports) };
             if pushed {
@@ -274,15 +266,11 @@ impl ElaraState {
                 }
                 return Ok(exports);
             }
-            let pending = self.pending_error.take();
-            let message = pending
-                .map(module_error_payload_text)
-                .filter(|message| !message.is_empty())
-                .or_else(|| {
-                    let message = self.last_error_message();
-                    (!message.is_empty()).then_some(message)
-                })
-                .unwrap_or_else(|| format!("Native library failed to open: '{key}'"));
+            let Some(message) = self.take_host_callback_error_message() else {
+                return Err(ModuleError::module(format!(
+                    "Native library failed to open: '{key}'"
+                )));
+            };
             return Err(ModuleError { status, message });
         }
         if let Some(callback) = self.module_loader {
