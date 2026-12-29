@@ -52,6 +52,8 @@ pub struct Vm<'a> {
     pub pool: &'a mut InternPool,
     pub gc_color: u8,
     pub open_top: usize,
+    pub gas_limit: i64,
+    pub gas_remaining: i64,
     pub module_cache: ModuleCache,
     pub module_loader: Option<Box<dyn RuntimeModuleLoader>>,
     pub(super) frames: Vec<ActiveFrame>,
@@ -78,6 +80,8 @@ impl<'a> Vm<'a> {
             pool,
             gc_color,
             open_top: 0,
+            gas_limit: 0,
+            gas_remaining: 0,
             module_cache: ModuleCache::new(ELARA_CAP_ALL),
             module_loader: None,
             frames: Vec::new(),
@@ -96,6 +100,35 @@ impl<'a> Vm<'a> {
     #[must_use]
     pub fn max_frame_depth(&self) -> usize {
         self.max_frame_depth
+    }
+
+    pub fn set_gas_limit(&mut self, limit: i64) {
+        self.gas_limit = limit.max(0);
+        self.gas_remaining = self.gas_limit;
+    }
+
+    #[must_use]
+    pub fn gas_remaining(&self) -> i64 {
+        if self.gas_limit == 0 {
+            -1
+        } else {
+            self.gas_remaining
+        }
+    }
+
+    pub(super) fn charge_gas(&mut self, amount: i64) -> Result<(), RaisedError> {
+        if self.gas_limit == 0 {
+            return Ok(());
+        }
+        self.gas_remaining = self.gas_remaining.saturating_sub(amount);
+        if self.gas_remaining <= 0 {
+            return Err(RaisedError::at(
+                ElaraStatus::ErrGas,
+                "Execution gas limit exhausted",
+                Value::NIL,
+            ));
+        }
+        Ok(())
     }
 
     pub fn module_cache_mut(&mut self) -> &mut ModuleCache {
