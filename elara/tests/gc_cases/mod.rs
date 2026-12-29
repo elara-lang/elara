@@ -1,3 +1,4 @@
+pub mod barriers;
 pub mod budget;
 pub mod collect;
 pub mod mark;

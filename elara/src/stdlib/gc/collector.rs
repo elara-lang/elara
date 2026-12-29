@@ -118,7 +118,22 @@ impl GcContext<'_> {
                 mark_header(header, &mut self.gray);
             }
             if self.gray.is_empty() && self.gray_again.is_empty() {
-                break;
+                let mut barrier_gray = null_mut();
+                let mut current = *self.all_objects;
+                while !current.is_null() {
+                    // SAFETY: `current` is a live object on the object list.
+                    unsafe {
+                        if (*current).gc_color == GC_GRAY {
+                            barrier_gray = current;
+                            break;
+                        }
+                        current = (*current).next;
+                    }
+                }
+                if barrier_gray.is_null() {
+                    break;
+                }
+                self.gray.push(barrier_gray);
             }
             while let Some(header) = self.gray.pop() {
                 // SAFETY: Gray entries are live objects from the object list.

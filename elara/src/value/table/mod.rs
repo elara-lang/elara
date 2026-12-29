@@ -4,7 +4,7 @@ mod meta;
 use core::fmt;
 use core::ptr::NonNull;
 
-use crate::gc::GcAllocator;
+use crate::gc::{GcAllocator, gc_barrier_back_val, gc_barrier_forward};
 use crate::status::ElaraStatus;
 use crate::types::value_type_name;
 
@@ -233,6 +233,10 @@ fn table_set_depth(
             hash::remove_slot(pointer, slot, true)?;
         } else {
             hash::replace_slot(pointer, slot, value);
+            // SAFETY: `pointer` is a live ObjTable and `value` a live Value.
+            unsafe {
+                gc_barrier_back_val(pointer.cast::<GcHeader>(), value);
+            }
         }
         return Ok(());
     }
@@ -254,7 +258,13 @@ fn table_set_depth(
             "__newindex must be a table or function",
         ));
     }
-    hash::insert_new(pointer, alloc, key, value, hash, true)
+    hash::insert_new(pointer, alloc, key, value, hash, true)?;
+    // SAFETY: `pointer` is a live ObjTable and `key`/`value` are live Values.
+    unsafe {
+        gc_barrier_back_val(pointer.cast::<GcHeader>(), key);
+        gc_barrier_back_val(pointer.cast::<GcHeader>(), value);
+    }
+    Ok(())
 }
 
 pub fn table_set(
@@ -355,6 +365,10 @@ pub fn table_set_metatable(table: Value, metatable: Value) -> Result<(), TableEr
         return Err(TableError::runtime("Metatable must be a table or nil"));
     };
     meta::set_metatable(pointer, new_metatable);
+    // SAFETY: `pointer` is a live ObjTable and `metatable` a live Value.
+    unsafe {
+        gc_barrier_forward(pointer.cast::<GcHeader>(), metatable);
+    }
     let weak = weak_flags(new_metatable);
     // SAFETY: `table` points to a live ObjTable and `pointer` is its address.
     unsafe {

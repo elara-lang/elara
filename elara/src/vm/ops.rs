@@ -1,6 +1,7 @@
 use core::ptr::NonNull;
 
 use crate::ast::{BinaryOp, UnaryOp};
+use crate::gc::{gc_barrier_back_val, gc_barrier_forward};
 use crate::status::ElaraStatus;
 use crate::types::value_type_name;
 use crate::value::{
@@ -572,6 +573,7 @@ impl Vm<'_> {
             unsafe {
                 let instance = &mut *pointer;
                 instance.fields_mut()[index] = value;
+                gc_barrier_back_val(object.as_obj(), value);
             }
             return Ok(());
         }
@@ -620,6 +622,7 @@ impl Vm<'_> {
             unsafe {
                 let instance = &mut *pointer;
                 instance.fields_mut()[index] = value;
+                gc_barrier_back_val(object.as_obj(), value);
             }
             return Ok(());
         }
@@ -723,7 +726,10 @@ impl Vm<'_> {
             let table = self.new_table(&[])?;
             let pointer = table.as_obj().cast::<ObjTable>();
             // SAFETY: `methods_ptr` points into the live descriptor.
-            unsafe { *methods_ptr = pointer };
+            unsafe {
+                *methods_ptr = pointer;
+                gc_barrier_forward(receiver.as_obj(), table);
+            }
             table
         } else {
             // SAFETY: Non-null methods pointer references a live ObjTable.
@@ -733,6 +739,10 @@ impl Vm<'_> {
             )
         };
         let key = self.new_string(name)?;
+        // SAFETY: `methods_value` is a live table and `method` a live Value.
+        unsafe {
+            gc_barrier_forward(methods_value.as_obj(), method);
+        }
         self.table_set_value(methods_value, key, method)
     }
 
