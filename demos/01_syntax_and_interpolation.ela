@@ -1,0 +1,36 @@
+const LIMIT = 3
+
+let title = "Elara"
+var count = 2
+count += LIMIT
+
+let doubled = count * 2
+let summary = "{title}: count={count}, doubled={doubled}, limit={LIMIT}"
+let raw = 'raw {not interpolated} text'
+let triple = """line one
+line two: {title}"""
+let escaped = "quoted \"text\" and braces \{kept\}"
+
+print(summary)
+print(raw)
+print(triple)
+print(escaped)
+
+var trace = ["start"]
+defer {
+    print("defer: third")
+}
+defer {
+    print("defer: second")
+}
+defer {
+    print("defer: first")
+}
+
+for value in [1, 2, 3] {
+    trace = [value]
+    print("iteration={value} trace={trace[0]}")
+}
+
+let final_value = if doubled > 5 { "large" } else { "small" }
+print("final={final_value}")

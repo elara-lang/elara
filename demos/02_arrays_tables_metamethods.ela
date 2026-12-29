@@ -1,0 +1,63 @@
+type Vec = struct { x: int, y: int }
+
+fn Vec:norm() -> int {
+    return self.x * self.x + self.y * self.y
+}
+
+fn vec_add(left: any, right: any) -> any {
+    return Vec { x: left.x + right.x, y: left.y + right.y }
+}
+
+fn vec_index(target: any, key: any) -> any {
+    return "missing:{key}"
+}
+
+fn vec_tostring(target: any) -> any {
+    return "Vec({target.x}, {target.y})"
+}
+
+let numbers = [1, 2, 3, 4]
+let last = numbers[-1]
+var total = 0
+for value in numbers {
+    total += value
+}
+print("array len={#numbers} last={last} total={total}")
+
+var inventory = { apples: 2, pears: 5 }
+inventory["plums"] = 3
+inventory.oranges = 1
+let has_apples = "apples" in inventory
+let has_grapes = "grapes" in inventory
+print("table len={#inventory} has_apples={has_apples} has_grapes={has_grapes}")
+
+for key, value in inventory {
+    print("entry {key}={value}")
+}
+
+let has_three = 3 in numbers
+assert(has_three)
+assert(not (9 in numbers))
+
+let meta = {
+    __add: vec_add,
+    __index: vec_index,
+    __tostring: vec_tostring,
+}
+
+let left = { x: 1, y: 2 }
+let right = { x: 3, y: 4 }
+table.set_metatable(left, meta)
+table.set_metatable(right, meta)
+
+let summed = left + right
+assert(summed.x == 4)
+assert(summed.y == 6)
+assert(left.missing == "missing:missing")
+assert(tostring(summed) == "Vec(4, 6)")
+print("vector={summed} norm={summed.x * summed.x + summed.y * summed.y}")
+
+let point = Vec { x: 3, y: 4 }
+assert(point:norm() == 25)
+assert(point.x == 3)
+print("point=({point.x}, {point.y}) norm={point:norm()}")
