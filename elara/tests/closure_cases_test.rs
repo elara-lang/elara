@@ -41,3 +41,13 @@ fn tail_calls_reuse_frames_and_are_disabled_when_a_defer_exists_in_the_function(
 fn two_closures_capturing_same_local_share_mutations_before_and_after_return() {
     closure_cases::upvalues::two_closures_capturing_same_local_share_mutations_before_and_after_return();
 }
+
+#[test]
+fn close_upvalues_from_migrates_open_cells_to_heap_and_is_idempotent() {
+    closure_cases::upvalues::close_upvalues_from_migrates_open_cells_to_heap_and_is_idempotent();
+}
+
+#[test]
+fn nested_three_level_closures_capture_and_mutate_across_stack_realloc() {
+    closure_cases::upvalues::nested_three_level_closures_capture_and_mutate_across_stack_realloc();
+}
