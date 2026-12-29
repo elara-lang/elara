@@ -1,3 +1,5 @@
+use core::ptr::null_mut;
+
 use elara::ast::{Span, TypeExpr, TypeExprKind};
 use elara::compiler::bytecode::{
     BYTECODE_MAGIC, BuiltinTypeTag, BytecodeConstant, BytecodeExport, BytecodeExportKind,
@@ -8,10 +10,17 @@ use elara::compiler::bytecode::{
     encode_module_tables, encode_stripped_container, read_f64_le, read_i64_le, read_u16_le,
     read_u32_le, write_f64_le, write_i64_le, write_u16_le, write_u32_le,
 };
-use elara::compiler::{Instruction, ModuleInterface, ModuleValueKind, OP_LOADI, OP_RETURN};
-use elara::types::{
-    EnumTypeDecl, FieldInfo, StructTypeDecl, TypeDeclInfo, TypeDeclKind, VariantInfo,
+use elara::compiler::{
+    Instruction, ModuleInterface, ModuleValueKind, OP_LOADI, OP_RETURN, OP_SETFIELD,
 };
+use elara::gc::GcAllocator;
+use elara::stdlib::{GcContext, GcModule};
+use elara::types::{
+    EnumTypeDecl, FieldInfo, ObjTypeInfo, StructTypeDecl, TypeDeclInfo, TypeDeclKind, TypeTag,
+    VariantInfo,
+};
+use elara::value::{GcHeader, InternPool, ObjString, ObjType, Value};
+use elara::vm::{ObjClosure, load_bytecode};
 
 #[test]
 fn bytecode_round_trips_types_interfaces_protos_constants_upvalues_and_line_tables() {
@@ -254,6 +263,7 @@ fn bytecode_round_trips_types_interfaces_protos_constants_upvalues_and_line_tabl
         flags: 1,
         code: vec![
             Instruction::make_asbx(OP_LOADI, 0, 42).0,
+            Instruction::make_abc(OP_SETFIELD, 0, 7, 0).0,
             Instruction::make_abc(OP_RETURN, 0, 1, 0).0,
         ],
         constants: vec![
@@ -264,9 +274,11 @@ fn bytecode_round_trips_types_interfaces_protos_constants_upvalues_and_line_tabl
             BytecodeConstant::Float(1.5),
             BytecodeConstant::String("hello".to_string()),
             BytecodeConstant::Type(1),
+            BytecodeConstant::String("run".to_string()),
+            BytecodeConstant::Type(2),
         ],
         upvalues: Vec::new(),
-        line_runs: vec![BytecodeLineRun { line: 1, count: 2 }],
+        line_runs: vec![BytecodeLineRun { line: 1, count: 3 }],
         children: vec![child],
     };
     let proto_payload =
@@ -299,6 +311,120 @@ fn bytecode_round_trips_types_interfaces_protos_constants_upvalues_and_line_tabl
     };
     assert!(value.is_nan());
     assert_eq!(value.to_bits(), CANONICAL_NAN_BITS);
+
+    let bytecode = encode_container(&proto_payload, 0);
+    let mut alloc = GcAllocator::new();
+    let mut all_objects: *mut GcHeader = null_mut();
+    let mut pool = InternPool::new(1);
+    let closure_value = load_bytecode(&bytecode, &mut alloc, &mut all_objects, &mut pool, 0)
+        .expect("load bytecode");
+    assert_eq!(closure_value.obj_type(), Some(ObjType::Closure));
+    let closure = unsafe { &*closure_value.as_obj().cast::<ObjClosure>() };
+    let root_proto = closure.proto;
+    assert!(!root_proto.is_null());
+    // SAFETY: The loaded closure owns a live root prototype.
+    unsafe {
+        let loaded = &*root_proto;
+        assert_eq!((*loaded.source_name).as_bytes(), b"sample.ela");
+        assert_eq!((*loaded.name).as_bytes(), b"main");
+        assert_eq!(loaded.code_count, 3);
+        assert_eq!(loaded.code_capacity, 3);
+        assert_eq!(loaded.const_count, 9);
+        assert_eq!(loaded.proto_count, 1);
+        assert_eq!(loaded.upvalue_count, 0);
+        assert_eq!(loaded.num_params, 0);
+        assert_eq!(loaded.max_stack_size, 8);
+        assert_eq!(loaded.flags, 1);
+        assert_eq!(loaded.line_run_count, 1);
+        assert_eq!((*loaded.line_runs).line, 1);
+        assert_eq!((*loaded.line_runs).count, 3);
+        assert_eq!(*loaded.ic_slots, u32::MAX);
+        assert_eq!(*loaded.ic_slots.add(1), u32::MAX);
+        assert_eq!(*loaded.ic_slots.add(2), u32::MAX);
+        assert_eq!((*loaded.code).0, root.code[0]);
+        assert_eq!((*loaded.code.add(1)).0, root.code[1]);
+        assert_eq!((*loaded.code.add(2)).0, root.code[2]);
+        assert_eq!(*loaded.constants, Value::NIL);
+        assert_eq!(*loaded.constants.add(1), Value::TRUE);
+        assert_eq!(*loaded.constants.add(2), Value::FALSE);
+        assert_eq!((*loaded.constants.add(3)).to_i64(), Some(-123_456_789));
+        assert!((*loaded.constants.add(4)).val_equal(Value::from_f64(1.5)));
+        let string_value = *loaded.constants.add(5);
+        assert_eq!(string_value.obj_type(), Some(ObjType::String));
+        assert_eq!(
+            (*string_value.as_obj().cast::<ObjString>()).as_bytes(),
+            b"hello"
+        );
+        let type_value = *loaded.constants.add(6);
+        assert_eq!(type_value.obj_type(), Some(ObjType::TypeInfo));
+        let type_info = &*type_value.as_obj().cast::<ObjTypeInfo>();
+        assert_eq!(type_info.tag, TypeTag::Struct);
+        assert!(!type_info.struct_type.is_null());
+        let descriptor = &*type_info.struct_type;
+        assert_eq!((*descriptor.name).as_bytes(), b"Point");
+        assert_eq!(descriptor.field_count, 1);
+        let field = &*descriptor.fields;
+        assert_eq!((*field.name).as_bytes(), b"x");
+        assert!(!field.ty.is_null());
+        assert_eq!((*field.ty).tag, 3);
+        assert_eq!((*field.ty).optional, 0);
+
+        let child = &**loaded.protos;
+        assert_eq!((*child.source_name).as_bytes(), b"child.ela");
+        assert_eq!((*child.name).as_bytes(), b"inner");
+        assert_eq!(child.num_params, 1);
+        assert_eq!(child.max_stack_size, 4);
+        assert_eq!(child.flags, 2);
+        assert_eq!(child.code_count, 1);
+        assert_eq!(child.const_count, 1);
+        assert_eq!(child.upvalue_count, 1);
+        assert_eq!(child.line_run_count, 1);
+        assert_eq!((*child.line_runs).line, 7);
+        assert_eq!((*child.line_runs).count, 1);
+        assert_eq!(*child.ic_slots, u32::MAX);
+        assert_eq!((*child.upvalues).index, 0);
+        assert_eq!((*child.upvalues).is_local, 1);
+        let child_string = *child.constants;
+        assert_eq!(
+            (*child_string.as_obj().cast::<ObjString>()).as_bytes(),
+            b"child"
+        );
+    }
+
+    {
+        let mut context = GcContext::new(&mut alloc, &mut all_objects, &mut pool, 0);
+        let module = GcModule::new();
+        context.roots.push(closure_value);
+        module
+            .collect(&mut context, &[])
+            .expect("collect loaded bytecode");
+        // SAFETY: The rooted closure keeps its descriptors and type infos alive.
+        let type_pointer = unsafe {
+            let loaded = &*root_proto;
+            let type_value = *loaded.constants.add(6);
+            let type_info = &*type_value.as_obj().cast::<ObjTypeInfo>();
+            let field = &*(*type_info.struct_type).fields;
+            (field.ty as *mut u8)
+                .sub(core::mem::offset_of!(ObjTypeInfo, tag))
+                .cast::<GcHeader>()
+        };
+        // SAFETY: `all_objects` is the live object list after collection.
+        let remaining: Vec<*mut GcHeader> = unsafe {
+            let mut pointers = Vec::new();
+            let mut current = *context.all_objects;
+            while !current.is_null() {
+                pointers.push(current);
+                current = (*current).next;
+            }
+            pointers
+        };
+        assert!(remaining.contains(&type_pointer));
+        context.roots.clear();
+        module.collect(&mut context, &[]).expect("collect all");
+        assert!((*context.all_objects).is_null());
+    }
+    pool.clear_buckets(&mut alloc);
+    assert_eq!(alloc.bytes_allocated, 0);
 }
 
 #[test]
@@ -374,4 +500,43 @@ fn stripped_bytecode_has_zero_line_runs_and_empty_names_and_loads_successfully()
             reserved: 0,
         }]
     );
+
+    let mut alloc = GcAllocator::new();
+    let mut all_objects: *mut GcHeader = null_mut();
+    let mut pool = InternPool::new(1);
+    let closure_value = load_bytecode(&container, &mut alloc, &mut all_objects, &mut pool, 0)
+        .expect("load stripped bytecode");
+    let closure = unsafe { &*closure_value.as_obj().cast::<ObjClosure>() };
+    // SAFETY: The loaded stripped closure owns a live root prototype.
+    unsafe {
+        let root_proto = &*closure.proto;
+        assert!(root_proto.source_name.is_null());
+        assert!(root_proto.name.is_null());
+        assert_eq!(root_proto.line_run_count, 0);
+        assert!(root_proto.line_runs.is_null());
+        assert_eq!(root_proto.code_count, 1);
+        assert_eq!(root_proto.const_count, 1);
+        let child = &**root_proto.protos;
+        assert!(child.source_name.is_null());
+        assert!(child.name.is_null());
+        assert_eq!(child.line_run_count, 0);
+        assert!(child.line_runs.is_null());
+        assert_eq!(child.code_count, 1);
+        assert_eq!(child.upvalue_count, 1);
+    }
+    {
+        let mut context = GcContext::new(&mut alloc, &mut all_objects, &mut pool, 0);
+        let module = GcModule::new();
+        context.roots.push(closure_value);
+        module
+            .collect(&mut context, &[])
+            .expect("collect stripped loaded bytecode");
+        context.roots.clear();
+        module
+            .collect(&mut context, &[])
+            .expect("collect all stripped");
+        assert!((*context.all_objects).is_null());
+    }
+    pool.clear_buckets(&mut alloc);
+    assert_eq!(alloc.bytes_allocated, 0);
 }

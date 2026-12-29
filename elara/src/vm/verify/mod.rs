@@ -9,7 +9,10 @@ use crate::compiler::bytecode::{
 use crate::compiler::{Instruction, OP_SETFIELD, is_valid_identifier};
 use crate::lexer::ELARA_MAX_IDENT_LEN;
 
+pub mod load;
 mod proto;
+
+pub use load::{LoadError, load_bytecode};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifyError {
