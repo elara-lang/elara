@@ -5,7 +5,7 @@ use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::ffi::CString;
 
-use crate::compiler::LoadFrame;
+use crate::compiler::{INTRINSIC_MODULE_NAMES, LoadFrame};
 use crate::ffi::c_api::FfiStatus;
 use crate::gc::{ElaraAllocFn, GcAllocator};
 use crate::status::ElaraStatus;
@@ -826,6 +826,19 @@ impl ElaraState {
         Value::from_obj(table.cast::<GcHeader>(), ObjType::Table)
     }
 
+    fn initialize_intrinsic_modules(&mut self) -> bool {
+        for name in INTRINSIC_MODULE_NAMES {
+            let table = self.new_table_value();
+            if !table.is_obj_type(ObjType::Table) {
+                return false;
+            }
+            if self.module_cache.register_intrinsic(*name, table).is_err() {
+                return false;
+            }
+        }
+        true
+    }
+
     pub fn cache_type_name(&mut self, name: &str) -> *const c_char {
         if let Some(existing) = self
             .type_names
@@ -971,6 +984,14 @@ pub fn open_with_config_value(config: ElaraConfig) -> *mut ElaraState {
         (*state)
             .alloc
             .set_emergency_gc(Some(ffi_emergency_gc), state.cast::<c_void>());
+    }
+    // SAFETY: `state` is a live state pointer returned by `Box::into_raw`.
+    if !unsafe { (*state).initialize_intrinsic_modules() } {
+        // SAFETY: `state` was created above and has not been returned yet.
+        unsafe {
+            close_state(state);
+        }
+        return null_mut();
     }
     state
 }
