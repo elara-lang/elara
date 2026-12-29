@@ -173,6 +173,31 @@ impl<'a> Vm<'a> {
     }
 
     #[must_use]
+    pub fn gc_root_values(&self) -> Vec<Value> {
+        let mut roots = Vec::new();
+        for frame in &self.frames {
+            if !frame.closure.is_null()
+                && let Some(header) = NonNull::new(frame.closure.cast::<GcHeader>())
+            {
+                roots.push(Value::from_obj(header, ObjType::Closure));
+            }
+            if !frame.regs.is_null() {
+                for index in 0..frame.reg_count {
+                    // SAFETY: The active frame owns `reg_count` live register slots.
+                    roots.push(unsafe { *frame.regs.add(index) });
+                }
+            }
+        }
+        for open in &self.open_upvalues {
+            if let Some(header) = NonNull::new(open.upvalue.cast::<GcHeader>()) {
+                roots.push(Value::from_obj(header, ObjType::Upvalue));
+            }
+        }
+        roots.extend(self.module_cache.gc_values());
+        roots
+    }
+
+    #[must_use]
     pub fn frame_depth(&self) -> usize {
         self.frames.len()
     }
