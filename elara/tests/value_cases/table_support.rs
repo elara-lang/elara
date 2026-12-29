@@ -4,7 +4,8 @@ use core::ptr::NonNull;
 use elara::gc::GcAllocator;
 use elara::status::ElaraStatus;
 use elara::value::{
-    GcHeader, InternPool, MapEntry, ObjString, ObjTable, ObjTuple, ObjType, TableError, Value,
+    GcHeader, InternPool, MapEntry, ObjArray, ObjBoxedI64, ObjString, ObjTable, ObjTuple, ObjType,
+    TableError, Value,
 };
 
 pub fn intern_value(
@@ -44,6 +45,19 @@ pub fn cleanup_objects(alloc: &mut GcAllocator, all_objects: *mut GcHeader, pool
                     let string = current.cast::<ObjString>();
                     let bytes = ObjString::alloc_size((*string).byte_len as usize);
                     alloc.free_bytes(current.cast::<u8>(), bytes);
+                }
+                ObjType::Array => {
+                    let array = current.cast::<ObjArray>();
+                    if !(*array).data.is_null() {
+                        alloc.free_bytes(
+                            (*array).data.cast::<u8>(),
+                            (*array).capacity as usize * size_of::<Value>(),
+                        );
+                    }
+                    alloc.free_bytes(current.cast::<u8>(), size_of::<ObjArray>());
+                }
+                ObjType::BoxedI64 => {
+                    alloc.free_bytes(current.cast::<u8>(), size_of::<ObjBoxedI64>());
                 }
                 ObjType::Table => {
                     let table = current.cast::<ObjTable>();
