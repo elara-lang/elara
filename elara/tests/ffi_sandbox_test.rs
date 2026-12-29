@@ -18,8 +18,13 @@ use elara::ffi::{
 };
 use elara::gc::default_alloc_fn;
 use elara::status::ElaraStatus;
-use elara::value::{GcHeader, ObjString, ObjType, Value};
-use elara::vm::{ELARA_CAP_SAFE_DEFAULT, ELARA_CAP_STDIO, ELARA_CAP_SYS_ENV, ObjClosure, Vm};
+use elara::value::{GcHeader, ObjString, ObjType, Value, table_from_entries};
+use elara::vm::{
+    ELARA_CAP_ALL, ELARA_CAP_BIT, ELARA_CAP_CLI_DEFAULT, ELARA_CAP_EMBEDDED_DEFAULT,
+    ELARA_CAP_MATH, ELARA_CAP_NATIVE, ELARA_CAP_SAFE_DEFAULT, ELARA_CAP_SANDBOX, ELARA_CAP_STDIO,
+    ELARA_CAP_STRING, ELARA_CAP_SYS_ENV, ELARA_CAP_TABLE, ModuleCache, ModuleError, ObjClosure,
+    PreludeBinding, PreludeRegistry, Vm, table_is_frozen,
+};
 
 use elara::stdlib::{SysContext, SysModule};
 
@@ -1359,6 +1364,155 @@ fn mem_limit_triggers_emergency_gc_then_err_oom_gracefully() {
     assert!(!elara::elara_new_array(state, 8).is_nil());
     elara::elara_gc_collect(state);
     elara::elara_close(state);
+}
+
+#[test]
+fn capability_bits_block_modules_print_env_args_and_so_loading_with_exact_messages() {
+    assert_eq!(ELARA_CAP_MATH, 1 << 0);
+    assert_eq!(ELARA_CAP_STRING, 1 << 1);
+    assert_eq!(ELARA_CAP_TABLE, 1 << 2);
+    assert_eq!(ELARA_CAP_BIT, 1 << 3);
+    assert_eq!(ELARA_CAP_SYS_ENV, 1 << 4);
+    assert_eq!(ELARA_CAP_STDIO, 1 << 5);
+    assert_eq!(ELARA_CAP_NATIVE, 1 << 6);
+    assert_eq!(ELARA_CAP_SAFE_DEFAULT, 0x0F);
+    assert_eq!(ELARA_CAP_SANDBOX, ELARA_CAP_SAFE_DEFAULT | ELARA_CAP_STDIO);
+    assert_eq!(ELARA_CAP_SANDBOX & ELARA_CAP_SYS_ENV, 0);
+    assert_eq!(ELARA_CAP_SANDBOX & ELARA_CAP_NATIVE, 0);
+    assert_eq!(
+        ELARA_CAP_EMBEDDED_DEFAULT,
+        ELARA_CAP_SANDBOX | ELARA_CAP_SYS_ENV
+    );
+    assert_eq!(ELARA_CAP_EMBEDDED_DEFAULT & ELARA_CAP_NATIVE, 0);
+    assert_eq!(ELARA_CAP_CLI_DEFAULT, ELARA_CAP_ALL);
+    assert_eq!(
+        elara::elara_default_config().capabilities,
+        ELARA_CAP_EMBEDDED_DEFAULT
+    );
+
+    stdlib_cases::prelude::prelude_bindings_are_auto_available_shadowable_and_print_respects_capability();
+    stdlib_cases::sys_env::sys_env_and_args_require_sys_env_capability_with_exact_messages();
+
+    let module_name = CString::new("caps").unwrap();
+    let mut config = elara::elara_default_config();
+    config.capabilities = 0;
+    let state = elara::elara_open_with_config(&config);
+    assert!(!state.is_null());
+    for key in ["math", "string", "array", "table", "bit"] {
+        let source = CString::new(format!("import \"{key}\" as m\n")).unwrap();
+        let mut result = Value::NIL;
+        assert_eq!(
+            elara::elara_eval(state, module_name.as_ptr(), source.as_ptr(), &mut result),
+            FfiStatus::ErrModule
+        );
+        let error = unsafe { CStr::from_ptr(elara::elara_last_error(state)) }
+            .to_string_lossy()
+            .into_owned();
+        assert_eq!(
+            error,
+            format!("Module '{key}' is disabled by sandbox capabilities")
+        );
+    }
+    elara::elara_close(state);
+
+    let directory = std::env::temp_dir().join(format!("elara_ffi_sandbox_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(&directory).unwrap();
+    std::fs::write(directory.join("native_only.so"), b"not an ELF").unwrap();
+    std::fs::write(directory.join("script_only.ela"), b"export const X = 1\n").unwrap();
+    let directory_c = CString::new(directory.to_string_lossy().as_ref()).unwrap();
+    let mut config = elara::elara_default_config();
+    config.capabilities = ELARA_CAP_SANDBOX;
+    let state = elara::elara_open_with_config(&config);
+    assert!(!state.is_null());
+    assert_eq!(
+        elara::elara_add_module_search_dir(state, directory_c.as_ptr()),
+        FfiStatus::Ok
+    );
+    for key in ["native_only", "script_only"] {
+        let source = CString::new(format!("import \"{key}\" as m\n")).unwrap();
+        let mut result = Value::NIL;
+        assert_eq!(
+            elara::elara_eval(state, module_name.as_ptr(), source.as_ptr(), &mut result),
+            FfiStatus::ErrModule
+        );
+        let error = unsafe { CStr::from_ptr(elara::elara_last_error(state)) }
+            .to_string_lossy()
+            .into_owned();
+        assert!(
+            error.contains(&format!("Module not found: '{key}'")),
+            "{error}"
+        );
+    }
+    elara::elara_close(state);
+    let _ = std::fs::remove_dir_all(&directory);
+}
+
+#[test]
+fn sys_telemetry_and_fiber_gc_modules_bypass_capability_bits() {
+    let mut alloc = elara::gc::GcAllocator::new();
+    let mut all_objects: *mut GcHeader = null_mut();
+    let mut pool = elara::value::InternPool::new(1);
+    let fiber_table =
+        table_from_entries(&[], &mut alloc, &mut all_objects, 0).expect("fiber table");
+    let gc_table = table_from_entries(&[], &mut alloc, &mut all_objects, 0).expect("gc table");
+    let sys_table = table_from_entries(&[], &mut alloc, &mut all_objects, 0).expect("sys table");
+    let math_table = table_from_entries(&[], &mut alloc, &mut all_objects, 0).expect("math table");
+    let mut cache = ModuleCache::new(0);
+    assert!(cache.register_intrinsic("fiber", fiber_table).is_ok());
+    assert!(cache.register_intrinsic("gc", gc_table).is_ok());
+    assert!(cache.register_intrinsic("sys", sys_table).is_ok());
+    assert!(cache.register_intrinsic("math", math_table).is_ok());
+    let mut loader = |_: &str, _: &mut ModuleCache| -> Result<Value, ModuleError> {
+        Err(ModuleError::not_found("unexpected loader"))
+    };
+    for (key, table) in [("fiber", fiber_table), ("gc", gc_table), ("sys", sys_table)] {
+        let exports = cache
+            .load_module(key, &mut loader)
+            .expect("always available");
+        assert_eq!(exports, table);
+        assert!(table_is_frozen(exports));
+    }
+    let error = cache
+        .load_module("math", &mut loader)
+        .expect_err("math disabled");
+    assert_eq!(error.status, ElaraStatus::ErrModule);
+    assert_eq!(
+        error.message,
+        "Module 'math' is disabled by sandbox capabilities"
+    );
+
+    let registry = PreludeRegistry::new();
+    for (name, table) in [("fiber", fiber_table), ("gc", gc_table), ("sys", sys_table)] {
+        assert_eq!(
+            registry.resolve_binding(name, &mut cache).expect("binding"),
+            Some(PreludeBinding::IntrinsicModule(table))
+        );
+    }
+
+    let mut context = SysContext::new(&mut alloc, &mut all_objects, &mut pool, 0);
+    let sys = SysModule::new();
+    let version = sys.version(&mut context).expect("version");
+    let version_bytes = unsafe { (*version.as_obj().cast::<ObjString>()).as_bytes().to_vec() };
+    assert_eq!(version_bytes, b"Elara 1.0.0");
+    assert!(
+        sys.clock_ns(&mut context, &[])
+            .expect("clock")
+            .to_i64()
+            .expect("int clock")
+            >= 0
+    );
+    let memory = sys.mem_used(&mut context, &[]).expect("memory");
+    assert_eq!(
+        memory.to_i64().expect("int memory") as usize,
+        context.alloc.bytes_allocated
+    );
+    let gas = sys.gas_remaining(&mut context, &[]).expect("gas");
+    assert_eq!(gas.to_i64(), Some(-1));
+    context.gas_limit = 10;
+    context.gas_remaining = 4;
+    let gas = sys.gas_remaining(&mut context, &[]).expect("gas");
+    assert_eq!(gas.to_i64(), Some(4));
 }
 
 #[test]
