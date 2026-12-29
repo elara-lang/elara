@@ -28,6 +28,7 @@ fn array_strings(value: Value) -> Vec<Vec<u8>> {
 }
 
 pub fn string_replace_split_rep_trim_case_and_prefix_suffix_follow_defined_edges() {
+    super::string_transform::check_string_transform();
     const BYTE_C3: [u8; 1] = [0xC3];
     const BYTE_A9: [u8; 1] = [0xA9];
     let mut alloc = GcAllocator::new();

@@ -8,6 +8,7 @@ use crate::value::{GcHeader, InternPool, ObjArray, ObjString, ObjType, Value};
 mod build;
 mod bytes;
 mod search;
+mod transform;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StringError {

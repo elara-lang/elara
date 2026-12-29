@@ -11,6 +11,7 @@ mod registry;
 pub mod string_byte_char;
 pub mod string_indexing;
 pub mod string_split_rep;
+mod string_transform;
 mod support;
 pub mod tonumber;
 pub mod tostring;
