@@ -1,10 +1,12 @@
-use core::ffi::CStr;
+use core::ffi::{CStr, c_char, c_void};
 use core::ptr::null_mut;
 use std::ffi::CString;
 use std::path::Path;
+use std::sync::Mutex;
 
 use elara::compiler::{
-    MemoryModuleLoader, ModuleSpecifier, classify_module_specifier, compile_source_with_loader,
+    LoadFrame, MemoryModuleLoader, ModuleSpecifier, classify_module_specifier,
+    compile_source_with_loader, resolve_relative_specifier,
 };
 use elara::ffi::{ElaraState, FfiStatus};
 use elara::status::ElaraStatus;
@@ -162,4 +164,169 @@ fn library_relative_import_rejects_escape_and_absolute_specifier() {
     assert_eq!(eval_import(state, "/absolute"), FfiStatus::ErrModule);
     assert!(last_error(state).contains("Module path is absolute: '/absolute'"));
     elara::elara_close(state);
+}
+
+static RELATIVE_LOADER_KEYS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+unsafe extern "C" fn relative_host_loader(
+    _state: *mut ElaraState,
+    specifier: *const c_char,
+    out_bytes: *mut *const u8,
+    out_len: *mut usize,
+    out_is_bytecode: *mut bool,
+    _ud: *mut c_void,
+) -> FfiStatus {
+    // SAFETY: The runtime passes a valid normalized specifier.
+    let specifier = unsafe { CStr::from_ptr(specifier) }
+        .to_string_lossy()
+        .into_owned();
+    if let Ok(mut keys) = RELATIVE_LOADER_KEYS.lock() {
+        keys.push(specifier.clone());
+    }
+    let source: &[u8] = match specifier.as_str() {
+        "host/main" => b"import \"./helper\" as h\nexport const M = 1\n",
+        "host/helper" => b"export const H = 1\n",
+        _ => &[],
+    };
+    // SAFETY: The output pointers are valid for this callback.
+    unsafe {
+        if source.is_empty() {
+            *out_bytes = core::ptr::null();
+            *out_len = 0;
+        } else {
+            *out_bytes = source.as_ptr();
+            *out_len = source.len();
+        }
+        *out_is_bytecode = false;
+    }
+    FfiStatus::Ok
+}
+
+#[test]
+fn library_relative_import_uses_same_cache_key_as_logical_name_and_rejects_escapes() {
+    let frame = LoadFrame::new("/root", "vec/sub");
+    assert_eq!(
+        resolve_relative_specifier(&frame, "./helper").unwrap(),
+        "vec/sub/helper"
+    );
+    assert_eq!(
+        resolve_relative_specifier(&frame, "../geom.ela").unwrap(),
+        "vec/geom"
+    );
+    let error = resolve_relative_specifier(&frame, "../../../outside").unwrap_err();
+    assert_eq!(error.status, ElaraStatus::ErrModule);
+    assert_eq!(
+        error.message,
+        "Module path traversal rejected: '../../../outside'"
+    );
+    assert_eq!(
+        resolve_relative_specifier(&LoadFrame::entry("/root"), "./dep").unwrap(),
+        "dep"
+    );
+
+    let root = std::env::temp_dir().join(format!("elara_library_relative_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    write_file(&root, "entrydep.ela", b"export const E = 6\n");
+    write_file(&root, "vec/geom.ela", b"export const G = 1\n");
+    write_file(&root, "vec/helper.ela", b"export const H = 3\n");
+    write_file(
+        &root,
+        "vec/main.ela",
+        b"import \"./helper\" as h\nexport const M = 2\n",
+    );
+    write_file(
+        &root,
+        "vec/sub/main.ela",
+        b"import \"../geom\" as g\nexport const S = 2\n",
+    );
+    write_file(
+        &root,
+        "vec/sub/escape.ela",
+        b"import \"../../../outside\" as m\n",
+    );
+    write_file(
+        &root,
+        "pkg2/init.ela",
+        b"import \"./helper\" as h\nexport const P = 4\n",
+    );
+    write_file(&root, "pkg2/helper.ela", b"export const H = 5\n");
+
+    let state = elara::elara_open();
+    assert!(!state.is_null());
+    let root_c = CString::new(root.to_string_lossy().as_ref()).unwrap();
+    elara::elara_set_module_anchor(state, root_c.as_ptr());
+    assert_eq!(
+        elara::elara_add_module_search_dir(state, root_c.as_ptr()),
+        FfiStatus::Ok
+    );
+
+    assert_eq!(
+        eval_import(state, "./entrydep"),
+        FfiStatus::Ok,
+        "{}",
+        last_error(state)
+    );
+    assert_eq!(
+        eval_import(state, "vec/main"),
+        FfiStatus::Ok,
+        "{}",
+        last_error(state)
+    );
+    // SAFETY: `state` was returned by `elara_open` and remains open.
+    assert!(unsafe { (*state).module_cache.cached("vec/helper") }.is_some());
+    assert_eq!(
+        eval_import(state, "vec/sub/main"),
+        FfiStatus::Ok,
+        "{}",
+        last_error(state)
+    );
+    // SAFETY: `state` was returned by `elara_open` and remains open.
+    assert!(unsafe { (*state).module_cache.cached("vec/geom") }.is_some());
+    assert_eq!(
+        eval_import(state, "vec/geom"),
+        FfiStatus::Ok,
+        "{}",
+        last_error(state)
+    );
+    assert_eq!(
+        eval_import(state, "pkg2"),
+        FfiStatus::Ok,
+        "{}",
+        last_error(state)
+    );
+
+    assert_eq!(eval_import(state, "vec/sub/escape"), FfiStatus::ErrModule);
+    let error = last_error(state);
+    assert!(
+        error.contains("Module path traversal rejected: '../../../outside'"),
+        "{error}"
+    );
+
+    if let Ok(mut keys) = RELATIVE_LOADER_KEYS.lock() {
+        keys.clear();
+    }
+    elara::elara_set_module_loader(state, Some(relative_host_loader), null_mut());
+    assert_eq!(
+        eval_import(state, "host/main"),
+        FfiStatus::Ok,
+        "{}",
+        last_error(state)
+    );
+    let keys = RELATIVE_LOADER_KEYS.lock().unwrap().clone();
+    assert!(keys.iter().any(|key| key == "host/main"), "{keys:?}");
+    assert!(keys.iter().any(|key| key == "host/helper"), "{keys:?}");
+    elara::elara_close(state);
+
+    let state = elara::elara_open();
+    assert!(!state.is_null());
+    let search_dir = CString::new(root.to_string_lossy().as_ref()).unwrap();
+    assert_eq!(
+        elara::elara_add_module_search_dir(state, search_dir.as_ptr()),
+        FfiStatus::Ok
+    );
+    assert_eq!(eval_import(state, "./entrydep"), FfiStatus::ErrModule);
+    assert!(last_error(state).contains("Relative import requires a file anchor"));
+    elara::elara_close(state);
+    let _ = std::fs::remove_dir_all(&root);
 }

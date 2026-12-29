@@ -82,9 +82,10 @@ pub use ir::{
 };
 pub use iterable::{IterableError, IterableItem, IterableIterator, IterableValue};
 pub use loader::{
-    INTRINSIC_MODULE_NAMES, MemoryModuleLoader, ModuleLoader, ModuleSource, ModuleSpecifier,
-    ModuleSpecifierError, classify_module_specifier, infer_import_alias, is_intrinsic_module,
-    is_valid_identifier, normalize_module_key, strip_module_suffix_once,
+    INTRINSIC_MODULE_NAMES, LoadFrame, LoadedModule, MemoryModuleLoader, ModuleLoader,
+    ModuleSource, ModuleSpecifier, ModuleSpecifierError, classify_module_specifier,
+    infer_import_alias, is_intrinsic_module, is_valid_identifier, normalize_module_key,
+    parent_logical_key, resolve_relative_specifier, strip_module_suffix_once,
 };
 pub use matcher::{
     MatchArm, MatchRuntimeError, MatchSuccess, evaluate_match, evaluate_match_with_allocator,
@@ -190,7 +191,15 @@ pub fn compile_source_with_loader(
     source: &str,
     loader: &mut dyn ModuleLoader,
 ) -> Result<CompiledModule, CompileError> {
-    let mut resolver = loader::ModuleResolver::new(Some(loader));
+    compile_source_with_loader_frame(source, loader, None)
+}
+
+pub fn compile_source_with_loader_frame(
+    source: &str,
+    loader: &mut dyn ModuleLoader,
+    frame: Option<loader::LoadFrame>,
+) -> Result<CompiledModule, CompileError> {
+    let mut resolver = loader::ModuleResolver::with_frame(Some(loader), frame);
     compile_source_internal(source, &mut resolver)
 }
 
