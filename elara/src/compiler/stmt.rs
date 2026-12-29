@@ -1,8 +1,8 @@
 use std::collections::BTreeSet;
 
 use crate::ast::{
-    AssignOp, BindingKind, Block, EnumPatternPayload, Expr, ExprKind, FnDecl, ImportKind,
-    ImportStmt, MatchArmBody, MatchExpr, Pattern, PatternKind, Span, Stmt, StmtKind, VarDecl,
+    AssignOp, BindingKind, Block, EnumPatternPayload, Expr, ExprKind, FnDecl, MatchArmBody,
+    MatchExpr, Pattern, PatternKind, Span, Stmt, StmtKind, VarDecl,
 };
 
 use super::{
@@ -43,14 +43,13 @@ impl Compiler {
             StmtKind::Type(_) => Ok(()),
             StmtKind::Fn(decl) => self.analyze_function_declaration(decl),
             StmtKind::Var(var) => self.analyze_var_decl(var),
-            StmtKind::Import(import) => {
+            StmtKind::Import(_) => {
                 if !self.at_module_top_level() {
                     return Err(CompileError::syntax(
                         "import is only allowed at module top level",
                         statement.span,
                     ));
                 }
-                self.declare_import(import);
                 Ok(())
             }
             StmtKind::Export(export) => {
@@ -124,34 +123,6 @@ impl Compiler {
             &decl.body,
             decl.method_type.as_deref(),
         )
-    }
-
-    fn declare_import(&mut self, import: &ImportStmt) {
-        match &import.kind {
-            ImportKind::Module {
-                alias: Some(alias), ..
-            } => self.declare_import_symbol(alias),
-            ImportKind::Module { alias: None, .. } => {}
-            ImportKind::Named { items, .. } => {
-                for item in items {
-                    let name = item.alias.as_ref().unwrap_or(&item.name);
-                    self.declare_import_symbol(name);
-                }
-            }
-        }
-    }
-
-    fn declare_import_symbol(&mut self, name: &str) {
-        if !self.current_scope_contains(name) {
-            self.insert_symbol_current(
-                name.to_string(),
-                Symbol {
-                    kind: SymbolKind::Let,
-                    register: None,
-                    const_value: None,
-                },
-            );
-        }
     }
 
     pub(super) fn analyze_var_decl(&mut self, var: &VarDecl) -> Result<(), CompileError> {

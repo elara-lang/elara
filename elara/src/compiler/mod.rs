@@ -4,7 +4,7 @@ use crate::ast::{ExportItem, FnBody, FnParams, Module, Span, StmtKind};
 use crate::status::ElaraStatus;
 use crate::types::decl::{ModuleTypes, TypeDeclKind, is_builtin_type};
 use crate::types::info::TypeTag;
-use crate::types::resolve_module;
+use crate::types::resolve_module_with_imports;
 use crate::types::static_type::{StaticType, resolve_annotation};
 
 mod callable;
@@ -16,8 +16,12 @@ mod export;
 mod expr;
 mod folding;
 mod if_expr;
+mod import;
+mod import_scan;
+mod interface;
 mod ir;
 mod iterable;
+mod loader;
 mod loops;
 mod matcher;
 mod methods;
@@ -42,17 +46,23 @@ pub use destructure::{
     match_pattern_bindings, match_pattern_bindings_with_allocator,
 };
 pub use error::CompileError;
+pub use interface::{ModuleInterface, ModuleValueKind};
 pub use ir::{
     AssignmentStep, CallStep, CompiledArgument, CompiledAssignment, CompiledBinding,
     CompiledBlockValue, CompiledBranch, CompiledCall, CompiledCapture, CompiledClose,
     CompiledDefer, CompiledDeferKind, CompiledElseBranch, CompiledExport, CompiledExportKind,
-    CompiledExpr, CompiledExprKind, CompiledFunction, CompiledIf, CompiledIterableBinding,
+    CompiledExpr, CompiledExprKind, CompiledFunction, CompiledIf, CompiledImport,
+    CompiledImportBinding, CompiledImportBindingKind, CompiledIterableBinding,
     CompiledIterableBindings, CompiledLoop, CompiledLoopControl, CompiledLoopKind, CompiledModule,
     CompiledPcall, CompiledPlace, CompiledPlaceKind, CompiledRangeBinding, CompiledReturn,
     ConstValue, LoopControlKind, MODULE_EXPORTS_REGISTER, MODULE_FIRST_LOCAL_REGISTER, PcallKind,
     Truthiness,
 };
 pub use iterable::{IterableError, IterableItem, IterableIterator, IterableValue};
+pub use loader::{
+    INTRINSIC_MODULE_NAMES, MemoryModuleLoader, ModuleLoader, ModuleSource, infer_import_alias,
+    is_intrinsic_module, is_valid_identifier, normalize_module_key,
+};
 pub use matcher::{
     MatchArm, MatchRuntimeError, MatchSuccess, evaluate_match, evaluate_match_with_allocator,
 };
@@ -118,6 +128,7 @@ pub(super) struct Compiler {
     pub(super) module_pcalls: Vec<CompiledPcall>,
     pub(super) module_hoisted_functions: BTreeSet<String>,
     pub(super) module_exports: Vec<CompiledExport>,
+    pub(super) module_imports: Vec<CompiledImport>,
     pub(super) exported_names: BTreeSet<String>,
     pub(super) functions: Vec<CompiledFunction>,
     pub(super) current_function: Option<usize>,
@@ -132,15 +143,59 @@ pub(super) struct Compiler {
 }
 
 pub fn compile_module(module: &Module) -> Result<CompiledModule, CompileError> {
-    let module_types = resolve_module(module).map_err(|error| CompileError {
-        status: error.status,
-        message: error.message,
-        line: error.line,
-        column: error.column,
-    })?;
+    let mut resolver = loader::ModuleResolver::new(None);
+    compile_module_internal(module, &mut resolver)
+}
+
+pub fn compile_module_with_loader(
+    module: &Module,
+    loader: &mut dyn ModuleLoader,
+) -> Result<CompiledModule, CompileError> {
+    let mut resolver = loader::ModuleResolver::new(Some(loader));
+    compile_module_internal(module, &mut resolver)
+}
+
+pub fn compile_source_with_loader(
+    source: &str,
+    loader: &mut dyn ModuleLoader,
+) -> Result<CompiledModule, CompileError> {
+    let mut resolver = loader::ModuleResolver::new(Some(loader));
+    compile_source_internal(source, &mut resolver)
+}
+
+fn compile_source_internal(
+    source: &str,
+    resolver: &mut loader::ModuleResolver<'_>,
+) -> Result<CompiledModule, CompileError> {
+    let known = import::pre_scan_imported_types(source, resolver)?;
+    let module =
+        crate::parser::parse_module_with_types(source, &known).map_err(|error| CompileError {
+            status: error.status,
+            message: error.message,
+            line: error.line,
+            column: error.column,
+        })?;
+    compile_module_internal(&module, resolver)
+}
+
+fn compile_module_internal(
+    module: &Module,
+    resolver: &mut loader::ModuleResolver<'_>,
+) -> Result<CompiledModule, CompileError> {
+    let prepared = import::prepare_imports(module, resolver)?;
+    let module_types =
+        resolve_module_with_imports(module, &prepared.imported_types).map_err(|error| {
+            CompileError {
+                status: error.status,
+                message: error.message,
+                line: error.line,
+                column: error.column,
+            }
+        })?;
     let mut compiler = Compiler::new(module_types);
     compiler.scopes.push(prelude_scope());
     compiler.push_scope();
+    compiler.install_imports(&prepared.imports)?;
     compiler.hoist_functions(module)?;
     compiler.collect_methods(module)?;
     for statement in &module.statements {
@@ -150,11 +205,8 @@ pub fn compile_module(module: &Module) -> Result<CompiledModule, CompileError> {
     let close_register = compiler.first_register_for_defers(&defer_order);
     compiler.pop_scope();
     compiler.scopes.pop();
-    let hoisted_types = compiler
-        .types
-        .iter()
-        .map(|(name, _)| name.clone())
-        .collect();
+    let hoisted_types = local_hoisted_types(module);
+    let interface = interface::build_module_interface(&compiler.module_exports, &compiler.types);
     let epilogue = CompiledReturn {
         value: Some(CompiledExpr {
             span: module.span,
@@ -187,7 +239,27 @@ pub fn compile_module(module: &Module) -> Result<CompiledModule, CompileError> {
         hoisted_functions: compiler.module_hoisted_functions,
         hoisted_types,
         exports: compiler.module_exports,
+        imports: compiler.module_imports,
+        interface,
     })
+}
+
+fn local_hoisted_types(module: &Module) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    for statement in &module.statements {
+        match &statement.kind {
+            StmtKind::Type(declaration) => {
+                names.insert(declaration.name.clone());
+            }
+            StmtKind::Export(export) => {
+                if let ExportItem::Type(declaration) = &export.item {
+                    names.insert(declaration.name.clone());
+                }
+            }
+            _ => {}
+        }
+    }
+    names
 }
 
 impl Compiler {
@@ -208,6 +280,7 @@ impl Compiler {
             module_pcalls: Vec::new(),
             module_hoisted_functions: BTreeSet::new(),
             module_exports: Vec::new(),
+            module_imports: Vec::new(),
             exported_names: BTreeSet::new(),
             functions: Vec::new(),
             current_function: None,

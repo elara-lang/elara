@@ -2,6 +2,8 @@ use std::collections::BTreeSet;
 
 use crate::ast::{AssignOp, BindingKind, Span};
 
+use super::interface::ModuleInterface;
+
 pub const MODULE_EXPORTS_REGISTER: u8 = 0;
 pub const MODULE_FIRST_LOCAL_REGISTER: u8 = 1;
 
@@ -358,6 +360,30 @@ impl CompiledExport {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompiledImportBindingKind {
+    Namespace,
+    Value,
+    Type,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CompiledImportBinding {
+    pub local_name: String,
+    pub export_name: Option<String>,
+    pub kind: CompiledImportBindingKind,
+    pub register: Option<u8>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CompiledImport {
+    pub key: String,
+    pub specifier: String,
+    pub bindings: Vec<CompiledImportBinding>,
+    pub span: Span,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct CompiledModule {
     pub bindings: Vec<CompiledBinding>,
@@ -377,6 +403,8 @@ pub struct CompiledModule {
     pub hoisted_functions: BTreeSet<String>,
     pub hoisted_types: BTreeSet<String>,
     pub exports: Vec<CompiledExport>,
+    pub imports: Vec<CompiledImport>,
+    pub interface: ModuleInterface,
 }
 
 impl CompiledModule {
