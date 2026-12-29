@@ -5,8 +5,8 @@ use crate::status::ElaraStatus;
 use crate::types::value_type_name;
 use crate::value::{
     GcHeader, ObjEnum, ObjEnumType, ObjString, ObjStruct, ObjStructType, ObjTable, ObjType,
-    TableError, Value, array_get, array_len, array_set, metamethods, table_contains, table_get,
-    table_len, table_set,
+    TableError, Value, array_contains, array_get, array_len, array_set, metamethods,
+    table_contains, table_get, table_len, table_set,
 };
 
 use super::RaisedError;
@@ -681,6 +681,40 @@ impl Vm<'_> {
         };
         let key = self.new_string(name)?;
         self.table_set_value(methods_value, key, method)
+    }
+
+    pub(super) fn in_value(
+        &mut self,
+        element: Value,
+        container: Value,
+    ) -> Result<bool, RaisedError> {
+        if container.is_obj_type(ObjType::String) {
+            let Some(needle) = string_bytes(element) else {
+                return Err(self.in_error(element, container));
+            };
+            let haystack = string_bytes(container).unwrap_or_default();
+            if needle.is_empty() {
+                return Ok(true);
+            }
+            return Ok(haystack
+                .windows(needle.len())
+                .any(|window| window == needle.as_slice()));
+        }
+        if container.is_obj_type(ObjType::Array) {
+            return array_contains(container, element).map_err(map_array_error);
+        }
+        if container.is_obj_type(ObjType::Table) {
+            return table_contains(container, element).map_err(map_table_error);
+        }
+        Err(self.in_error(element, container))
+    }
+
+    fn in_error(&self, element: Value, container: Value) -> RaisedError {
+        self.runtime_error(format!(
+            "Attempt to use 'in' with {} and {}",
+            value_type_name(element),
+            value_type_name(container)
+        ))
     }
 
     pub(super) fn equal_value(&mut self, left: Value, right: Value) -> Result<bool, RaisedError> {
