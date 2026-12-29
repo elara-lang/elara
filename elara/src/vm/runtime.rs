@@ -5,7 +5,7 @@ use crate::compiler::ObjProto;
 use crate::gc::GcAllocator;
 use crate::status::ElaraStatus;
 use crate::value::{
-    GcHeader, InternPool, ObjBoxedI64, ObjString, ObjType, Value, array_from_values,
+    GcHeader, InternPool, ObjBoxedI64, ObjString, ObjTuple, ObjType, Value, array_from_values,
     table_from_entries,
 };
 
@@ -41,6 +41,7 @@ pub(super) struct ActiveFrame {
     pub regs: *mut Value,
     pub reg_count: usize,
     pub closure: *mut ObjClosure,
+    pub open_top: usize,
 }
 
 pub struct Vm<'a> {
@@ -48,6 +49,7 @@ pub struct Vm<'a> {
     pub all_objects: &'a mut *mut GcHeader,
     pub pool: &'a mut InternPool,
     pub gc_color: u8,
+    pub open_top: usize,
     pub(super) frames: Vec<ActiveFrame>,
     pub(super) open_upvalues: Vec<OpenUpvalue>,
     pub(super) next_frame_id: u64,
@@ -69,6 +71,7 @@ impl<'a> Vm<'a> {
             all_objects,
             pool,
             gc_color,
+            open_top: 0,
             frames: Vec::new(),
             open_upvalues: Vec::new(),
             next_frame_id: 0,
@@ -100,6 +103,15 @@ impl<'a> Vm<'a> {
         let all_objects = &mut *self.all_objects;
         array_from_values(values, alloc, all_objects, self.gc_color)
             .map_err(|error| RaisedError::at(error.status, error.message, Value::NIL))
+    }
+
+    pub fn new_tuple(&mut self, values: &[Value]) -> Result<Value, RaisedError> {
+        let alloc = &mut *self.alloc;
+        let all_objects = &mut *self.all_objects;
+        let Some(tuple) = ObjTuple::from_values(alloc, all_objects, self.gc_color, values) else {
+            return Err(oom());
+        };
+        Ok(Value::from_obj(tuple.cast::<GcHeader>(), ObjType::Tuple))
     }
 
     pub fn new_table(&mut self, entries: &[(Value, Value)]) -> Result<Value, RaisedError> {
