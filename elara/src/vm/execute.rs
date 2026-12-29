@@ -293,7 +293,9 @@ impl<'a> Vm<'a> {
         }
         self.close_frame_upvalues(frame_id);
         self.iterators.retain(|(frame, _), _| *frame != frame_id);
-        if result.is_err() {
+        if let Err(error) = &result
+            && !matches!(error.status, ElaraStatus::ErrGas | ElaraStatus::ErrOom)
+        {
             let (line, pc) = self
                 .frames
                 .last()
@@ -439,7 +441,9 @@ impl<'a> Vm<'a> {
             }
             self.close_frame_upvalues(frame_id);
             self.iterators.retain(|(frame, _), _| *frame != frame_id);
-            if result.is_err() {
+            if let Err(error) = &result
+                && !matches!(error.status, ElaraStatus::ErrGas | ElaraStatus::ErrOom)
+            {
                 let (line, pc) = self
                     .frames
                     .last()

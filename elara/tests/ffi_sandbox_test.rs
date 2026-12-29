@@ -7,7 +7,9 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use elara::compiler::{
-    Instruction, OP_CALL, OP_LOADI, OP_LOADNIL, OP_RETURN, OP_YIELD, ProtoBuilder, ProtoContext,
+    DeferFailure, DeferRuntime, Instruction, OP_ADD, OP_CALL, OP_FORLOOP, OP_FORPREP, OP_JMP,
+    OP_LOADI, OP_LOADNIL, OP_MOVE, OP_PCALL, OP_RETURN, OP_TAILCALL, OP_YIELD, ProtoBuilder,
+    ProtoContext,
 };
 use elara::ffi::{
     ELARA_HOOK_CALL, ELARA_HOOK_COUNT, ELARA_HOOK_LINE, ELARA_HOOK_RET, ElaraCallContext,
@@ -19,8 +21,35 @@ use elara::status::ElaraStatus;
 use elara::value::{GcHeader, ObjString, ObjType, Value};
 use elara::vm::{ELARA_CAP_SAFE_DEFAULT, ELARA_CAP_STDIO, ELARA_CAP_SYS_ENV, ObjClosure, Vm};
 
+use elara::stdlib::{SysContext, SysModule};
+
 mod common;
 mod stdlib_cases;
+
+fn build_test_closure(state: *mut ElaraState, builder: ProtoBuilder) -> Value {
+    // SAFETY: `state` was returned by `elara_open` and remains open.
+    let state_ref = unsafe { &mut *state };
+    let mut context = ProtoContext::new(
+        &mut state_ref.alloc,
+        &mut state_ref.all_objects,
+        &mut state_ref.pool,
+        state_ref.gc_color,
+    );
+    let proto = builder.build(&mut context).expect("prototype");
+    let closure = unsafe {
+        ObjClosure::allocate(
+            &mut state_ref.alloc,
+            &mut state_ref.all_objects,
+            state_ref.gc_color,
+            proto,
+        )
+    }
+    .expect("closure");
+    Value::from_obj(
+        NonNull::new(closure.cast::<GcHeader>()).unwrap(),
+        ObjType::Closure,
+    )
+}
 
 static LIVE_BLOCKS: AtomicUsize = AtomicUsize::new(0);
 static LIVE_BYTES: AtomicUsize = AtomicUsize::new(0);
@@ -1067,6 +1096,174 @@ fn ffi_error_trace_and_dap_snapshot_functions_return_expected_data() {
     assert!(!elara::elara_debug_get_frame(state, 0, null_mut()));
     assert!(!elara::elara_debug_get_local(state, 0, 0, null_mut()));
     assert!(!elara::elara_debug_set_local(state, 0, 0, Value::NIL));
+    elara::elara_close(state);
+}
+
+#[test]
+fn gas_exhaustion_terminates_infinite_loops_and_tail_calls_with_err_gas() {
+    let state = elara::elara_open();
+    assert!(!state.is_null());
+
+    let mut spin_builder = ProtoBuilder::new("spin");
+    spin_builder.max_stack_size = 1;
+    spin_builder.emit(Instruction::make_sj(OP_JMP, -1), 1);
+    let spin = build_test_closure(state, spin_builder);
+
+    let mut loop_builder = ProtoBuilder::new("loop");
+    loop_builder.max_stack_size = 6;
+    let loop_instructions = [
+        Instruction::make_asbx(OP_LOADI, 0, 0),
+        Instruction::make_asbx(OP_LOADI, 1, 10),
+        Instruction::make_asbx(OP_LOADI, 2, 1),
+        Instruction::make_asbx(OP_LOADI, 3, 0),
+        Instruction::make_asbx(OP_LOADI, 4, 0),
+        Instruction::make_asbx(OP_FORPREP, 0, 2),
+        Instruction::make_abc(OP_ADD, 4, 4, 0),
+        Instruction::make_asbx(OP_FORLOOP, 0, -2),
+        Instruction::make_abc(OP_RETURN, 4, 1, 0),
+    ];
+    for instruction in loop_instructions {
+        loop_builder.emit(instruction, 1);
+    }
+    let looped = build_test_closure(state, loop_builder);
+
+    let mut tail_builder = ProtoBuilder::new("tail");
+    tail_builder.num_params = 1;
+    tail_builder.max_stack_size = 4;
+    tail_builder.emit(Instruction::make_abc(OP_MOVE, 1, 0, 0), 1);
+    tail_builder.emit(Instruction::make_abc(OP_TAILCALL, 0, 2, 0), 1);
+    tail_builder.emit(Instruction::make_abc(OP_RETURN, 0, 0, 0), 1);
+    let tail = build_test_closure(state, tail_builder);
+
+    let mut ok_builder = ProtoBuilder::new("ok");
+    ok_builder.max_stack_size = 2;
+    ok_builder.emit(Instruction::make_asbx(OP_LOADI, 0, 9), 1);
+    ok_builder.emit(Instruction::make_abc(OP_RETURN, 0, 1, 0), 1);
+    let ok = build_test_closure(state, ok_builder);
+
+    let mut result = Value::NIL;
+    elara::elara_set_gas_limit(state, 5);
+    assert_eq!(
+        elara::elara_call(state, spin, null(), 0, &mut result),
+        FfiStatus::ErrGas
+    );
+    assert_eq!(elara::elara_last_status(state), FfiStatus::ErrGas);
+    assert_eq!(
+        unsafe { CStr::from_ptr(elara::elara_last_error(state)) }.to_bytes(),
+        b"Execution gas limit exhausted"
+    );
+    assert_eq!(elara::elara_get_gas_remaining(state), 0);
+
+    elara::elara_set_gas_limit(state, 3);
+    assert_eq!(
+        elara::elara_call(state, looped, null(), 0, &mut result),
+        FfiStatus::ErrGas
+    );
+    assert_eq!(elara::elara_get_gas_remaining(state), 0);
+
+    elara::elara_set_gas_limit(state, 5);
+    let tail_args = [tail];
+    assert_eq!(
+        elara::elara_call(state, tail, tail_args.as_ptr(), 1, &mut result),
+        FfiStatus::ErrGas
+    );
+    assert_eq!(elara::elara_get_gas_remaining(state), 0);
+    assert!(elara::elara_get_trace(state, null_mut(), 0) >= 1);
+
+    elara::elara_set_gas_limit(state, 0);
+    assert_eq!(
+        elara::elara_call(state, ok, null(), 0, &mut result),
+        FfiStatus::Ok
+    );
+    assert_eq!(result.to_i64(), Some(9));
+    {
+        // SAFETY: `state` was returned by `elara_open` and remains open.
+        let state_ref = unsafe { &mut *state };
+        let mut context = SysContext::new(
+            &mut state_ref.alloc,
+            &mut state_ref.all_objects,
+            &mut state_ref.pool,
+            state_ref.gc_color,
+        );
+        context.gas_limit = 100;
+        context.gas_remaining = 37;
+        let sys = SysModule::new();
+        assert_eq!(
+            sys.gas_remaining(&mut context, &[])
+                .expect("gas remaining")
+                .to_i64(),
+            Some(37)
+        );
+        context.gas_limit = 0;
+        context.gas_remaining = 0;
+        assert_eq!(
+            sys.gas_remaining(&mut context, &[])
+                .expect("unlimited gas")
+                .to_i64(),
+            Some(-1)
+        );
+    }
+    elara::elara_close(state);
+}
+
+#[test]
+fn gas_exhaustion_bypasses_pcall_and_skips_defer_hooks() {
+    let state = elara::elara_open();
+    assert!(!state.is_null());
+
+    let mut spin_builder = ProtoBuilder::new("spin");
+    spin_builder.max_stack_size = 1;
+    spin_builder.emit(Instruction::make_sj(OP_JMP, -1), 1);
+    let spin = build_test_closure(state, spin_builder);
+
+    let mut pcall_builder = ProtoBuilder::new("pcall_wrapper");
+    pcall_builder.num_params = 1;
+    pcall_builder.max_stack_size = 2;
+    pcall_builder.emit(Instruction::make_abc(OP_PCALL, 0, 1, 0), 1);
+    pcall_builder.emit(Instruction::make_abc(OP_RETURN, 0, 1, 0), 1);
+    let pcall = build_test_closure(state, pcall_builder);
+
+    let pcall_args = [spin];
+    let mut result = Value::NIL;
+    elara::elara_set_gas_limit(state, 4);
+    assert_eq!(
+        elara::elara_call(state, pcall, pcall_args.as_ptr(), 1, &mut result),
+        FfiStatus::ErrGas
+    );
+    assert_eq!(elara::elara_last_status(state), FfiStatus::ErrGas);
+    assert_eq!(
+        unsafe { CStr::from_ptr(elara::elara_last_error(state)) }.to_bytes(),
+        b"Execution gas limit exhausted"
+    );
+
+    let mut block_header = GcHeader::new(ObjType::Closure, 0);
+    let block = Value::from_obj(
+        NonNull::new(&raw mut block_header).expect("non-null"),
+        ObjType::Closure,
+    );
+    let mut calls = 0usize;
+    let mut invoke = |_: Value, _: &[Value]| -> Result<Value, DeferFailure> {
+        calls += 1;
+        Ok(Value::NIL)
+    };
+    let mut runtime = DeferRuntime::new();
+    runtime.enter_frame();
+    runtime.push_block(block);
+    runtime.enter_scope();
+    runtime.push_block(block);
+    let failure = DeferFailure::new(
+        ElaraStatus::ErrGas,
+        "Execution gas limit exhausted",
+        Value::NIL,
+    );
+    let returned = runtime
+        .unwind_to_host(failure.clone(), &mut invoke)
+        .expect_err("gas limit bypasses defers");
+    assert_eq!(returned, failure);
+    assert_eq!(calls, 0);
+    assert_eq!(runtime.frame_depth(), 0);
+    assert_eq!(runtime.scope_depth(), 0);
+
     elara::elara_close(state);
 }
 
