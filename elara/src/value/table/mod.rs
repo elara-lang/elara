@@ -1,0 +1,265 @@
+mod hash;
+mod meta;
+
+use core::fmt;
+use core::ptr::NonNull;
+
+use crate::gc::GcAllocator;
+use crate::status::ElaraStatus;
+use crate::types::value_type_name;
+
+use super::{GcHeader, ObjTable, ObjType, TableKeyError, Value, validate_table_key};
+
+const MAX_METATABLE_DEPTH: usize = 100;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TableError {
+    pub status: ElaraStatus,
+    pub message: String,
+}
+
+impl TableError {
+    pub(super) fn runtime(message: impl Into<String>) -> Self {
+        Self {
+            status: ElaraStatus::ErrRuntime,
+            message: message.into(),
+        }
+    }
+
+    pub(super) fn oom() -> Self {
+        Self {
+            status: ElaraStatus::ErrOom,
+            message: "Out of memory".to_string(),
+        }
+    }
+}
+
+impl fmt::Display for TableError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for TableError {}
+
+impl From<TableKeyError> for TableError {
+    fn from(error: TableKeyError) -> Self {
+        Self {
+            status: error.status,
+            message: error.message,
+        }
+    }
+}
+
+pub type TableInvoker<'a> = dyn FnMut(Value, &[Value]) -> Result<Value, TableError> + 'a;
+
+fn as_table(value: Value) -> Result<*mut ObjTable, TableError> {
+    if !value.is_obj_type(ObjType::Table) {
+        return Err(TableError::runtime(format!(
+            "Attempt to index {}",
+            value_type_name(value)
+        )));
+    }
+    Ok(value.as_obj().cast::<ObjTable>())
+}
+
+fn validate_key(key: Value) -> Result<(), TableError> {
+    validate_table_key(key)?;
+    Ok(())
+}
+
+pub fn table_from_entries(
+    entries: &[(Value, Value)],
+    alloc: &mut GcAllocator,
+    all_objects: &mut *mut GcHeader,
+    gc_color: u8,
+) -> Result<Value, TableError> {
+    for &(key, _) in entries {
+        validate_key(key)?;
+    }
+    let capacity = entries.len().checked_mul(2).ok_or_else(TableError::oom)?;
+    let Some(table) = ObjTable::with_capacity(alloc, all_objects, gc_color, capacity) else {
+        return Err(TableError::oom());
+    };
+    let pointer = table.as_ptr();
+    for &(key, value) in entries {
+        let hash = key.val_hash();
+        if value.is_nil() {
+            if let Some(slot) = hash::find_slot_for(pointer, key, hash) {
+                hash::remove_slot(pointer, slot, false)?;
+            }
+            continue;
+        }
+        if let Some(slot) = hash::find_slot_for(pointer, key, hash) {
+            hash::replace_slot(pointer, slot, value);
+        } else {
+            hash::insert_new(pointer, alloc, key, value, hash, false)?;
+        }
+    }
+    Ok(Value::from_obj(table.cast::<GcHeader>(), ObjType::Table))
+}
+
+fn table_get_depth(
+    table: Value,
+    key: Value,
+    invoke: &mut TableInvoker<'_>,
+    depth: usize,
+) -> Result<Value, TableError> {
+    let pointer = as_table(table)?;
+    validate_key(key)?;
+    let hash = key.val_hash();
+    if let Some(slot) = hash::find_slot_for(pointer, key, hash) {
+        return Ok(hash::slot_value(pointer, slot));
+    }
+    let Some(index) = meta::metamethod(pointer, "__index") else {
+        return Ok(Value::NIL);
+    };
+    if index.is_obj_type(ObjType::Table) {
+        if depth >= MAX_METATABLE_DEPTH {
+            return Err(TableError::runtime("Metatable chain too deep"));
+        }
+        return table_get_depth(index, key, invoke, depth + 1);
+    }
+    if meta::is_function_value(index) {
+        return invoke(index, &[table, key]);
+    }
+    Err(TableError::runtime("__index must be a table or function"))
+}
+
+pub fn table_get(
+    table: Value,
+    key: Value,
+    invoke: &mut TableInvoker<'_>,
+) -> Result<Value, TableError> {
+    table_get_depth(table, key, invoke, 0)
+}
+
+fn table_set_depth(
+    table: Value,
+    key: Value,
+    value: Value,
+    alloc: &mut GcAllocator,
+    invoke: &mut TableInvoker<'_>,
+    depth: usize,
+) -> Result<(), TableError> {
+    let pointer = as_table(table)?;
+    validate_key(key)?;
+    if hash::is_frozen(pointer) {
+        return Err(TableError::runtime("Cannot modify frozen table"));
+    }
+    let hash = key.val_hash();
+    if let Some(slot) = hash::find_slot_for(pointer, key, hash) {
+        if value.is_nil() {
+            hash::remove_slot(pointer, slot, true)?;
+        } else {
+            hash::replace_slot(pointer, slot, value);
+        }
+        return Ok(());
+    }
+    if value.is_nil() {
+        return Ok(());
+    }
+    if let Some(newindex) = meta::metamethod(pointer, "__newindex") {
+        if meta::is_function_value(newindex) {
+            let _ = invoke(newindex, &[table, key, value])?;
+            return Ok(());
+        }
+        if newindex.is_obj_type(ObjType::Table) {
+            if depth >= MAX_METATABLE_DEPTH {
+                return Err(TableError::runtime("Metatable chain too deep"));
+            }
+            return table_set_depth(newindex, key, value, alloc, invoke, depth + 1);
+        }
+        return Err(TableError::runtime(
+            "__newindex must be a table or function",
+        ));
+    }
+    hash::insert_new(pointer, alloc, key, value, hash, true)
+}
+
+pub fn table_set(
+    table: Value,
+    key: Value,
+    value: Value,
+    alloc: &mut GcAllocator,
+    invoke: &mut TableInvoker<'_>,
+) -> Result<(), TableError> {
+    table_set_depth(table, key, value, alloc, invoke, 0)
+}
+
+pub fn table_len(table: Value) -> Result<Value, TableError> {
+    if !table.is_obj_type(ObjType::Table) {
+        return Err(TableError::runtime(format!(
+            "Attempt to get length of {}",
+            value_type_name(table)
+        )));
+    }
+    let pointer = table.as_obj().cast::<ObjTable>();
+    // SAFETY: The value tag was verified as ObjType::Table, so it points to a
+    // live ObjTable with an initialized count.
+    let count = unsafe { (*pointer).count };
+    Ok(Value::from_i48(i64::from(count)))
+}
+
+pub fn table_contains(table: Value, key: Value) -> Result<bool, TableError> {
+    if !table.is_obj_type(ObjType::Table) {
+        return Err(TableError::runtime(format!(
+            "Attempt to use 'in' with {} and {}",
+            value_type_name(key),
+            value_type_name(table)
+        )));
+    }
+    validate_key(key)?;
+    let pointer = table.as_obj().cast::<ObjTable>();
+    let hash = key.val_hash();
+    Ok(hash::find_slot_for(pointer, key, hash).is_some())
+}
+
+pub fn table_entries(table: Value) -> Result<Vec<(Value, Value)>, TableError> {
+    let pointer = as_table(table)?;
+    Ok(hash::entries(pointer))
+}
+
+pub fn table_equal(
+    left: Value,
+    right: Value,
+    invoke: &mut TableInvoker<'_>,
+) -> Result<bool, TableError> {
+    if !left.is_obj_type(ObjType::Table) || !right.is_obj_type(ObjType::Table) {
+        return Ok(false);
+    }
+    let left_pointer = left.as_obj().cast::<ObjTable>();
+    let right_pointer = right.as_obj().cast::<ObjTable>();
+    if let Some(eq) =
+        meta::metamethod(left_pointer, "__eq").or_else(|| meta::metamethod(right_pointer, "__eq"))
+    {
+        let result = invoke(eq, &[left, right])?;
+        return Ok(result.is_truthy());
+    }
+    Ok(left.val_equal(right))
+}
+
+pub fn table_get_metatable(table: Value) -> Result<Value, TableError> {
+    let pointer = as_table(table)?;
+    let metatable = meta::metatable(pointer);
+    let Some(header) = NonNull::new(metatable.cast::<GcHeader>()) else {
+        return Ok(Value::NIL);
+    };
+    Ok(Value::from_obj(header, ObjType::Table))
+}
+
+pub fn table_set_metatable(table: Value, metatable: Value) -> Result<(), TableError> {
+    let pointer = as_table(table)?;
+    if hash::is_frozen(pointer) {
+        return Err(TableError::runtime("Cannot modify frozen table"));
+    }
+    let new_metatable = if metatable.is_nil() {
+        core::ptr::null_mut()
+    } else if metatable.is_obj_type(ObjType::Table) {
+        metatable.as_obj().cast::<ObjTable>()
+    } else {
+        return Err(TableError::runtime("Metatable must be a table or nil"));
+    };
+    meta::set_metatable(pointer, new_metatable);
+    Ok(())
+}

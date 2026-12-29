@@ -533,6 +533,11 @@ impl<'a> Parser<'a> {
                 self.skip_newlines();
                 self.expect(TokenKind::RBracket, "']'")?;
                 (MapKey::Computed(key), None)
+            } else if self.check(TokenKind::String) {
+                let token = self.advance();
+                let value = self.decode_string_literal(&token)?;
+                let expr = self.literal_expr(Literal::String(value), &token);
+                (MapKey::Computed(expr), None)
             } else {
                 let name = self.expect_ident("map key")?;
                 (MapKey::Ident(name.lexeme.to_string()), Some(name))
