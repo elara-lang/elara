@@ -54,12 +54,22 @@ impl ElaraState {
         vm.gas_limit = self.gas_limit;
         vm.gas_remaining = self.gas_remaining;
         vm.module_cache_mut().set_capabilities(self.capabilities);
-        std::mem::swap(&mut vm.module_cache, &mut self.module_cache);
+        let previous_active_vm = self.active_vm;
+        let reentrant = !previous_active_vm.is_null();
+        if reentrant {
+            // SAFETY: The previous active VM is live on the outer call stack.
+            let outer = unsafe { &*previous_active_vm.cast::<Vm<'static>>() };
+            self.reentrant_vm_roots.push(outer.gc_root_values());
+            // SAFETY: The outer VM is suspended while the callback runs.
+            let outer = unsafe { &mut *previous_active_vm.cast::<Vm<'static>>() };
+            std::mem::swap(&mut vm.module_cache, &mut outer.module_cache);
+        } else {
+            std::mem::swap(&mut vm.module_cache, &mut self.module_cache);
+        }
         std::mem::swap(&mut vm.debug, &mut self.debug);
         vm.set_module_loader(Box::new(FfiRuntimeLoader {
             state: state_pointer,
         }));
-        let previous_active_vm = self.active_vm;
         self.active_vm = (&mut vm as *mut Vm<'_>) as *mut core::ffi::c_void;
         let result = if let Some((callable, args)) = callable {
             vm.execute(callable, args)
@@ -83,7 +93,14 @@ impl ElaraState {
         self.active_vm = previous_active_vm;
         let suspended_out = vm.take_suspended_execution();
         self.gas_remaining = vm.gas_remaining;
-        std::mem::swap(&mut vm.module_cache, &mut self.module_cache);
+        if reentrant {
+            // SAFETY: The outer VM is resumed after the callback returns.
+            let outer = unsafe { &mut *previous_active_vm.cast::<Vm<'static>>() };
+            std::mem::swap(&mut vm.module_cache, &mut outer.module_cache);
+            self.reentrant_vm_roots.pop();
+        } else {
+            std::mem::swap(&mut vm.module_cache, &mut self.module_cache);
+        }
         std::mem::swap(&mut vm.debug, &mut self.debug);
         drop(vm);
         self.last_dap_snapshot = dap_snapshot;
@@ -158,17 +175,25 @@ impl ElaraState {
         vm.gas_limit = self.gas_limit;
         vm.gas_remaining = self.gas_remaining;
         vm.module_cache_mut().set_capabilities(self.capabilities);
+        let previous_active_vm = self.active_vm;
+        if !previous_active_vm.is_null() {
+            // SAFETY: The previous active VM is live on the outer call stack.
+            let outer = unsafe { &*previous_active_vm.cast::<Vm<'static>>() };
+            self.reentrant_vm_roots.push(outer.gc_root_values());
+        }
         std::mem::swap(&mut vm.module_cache, cache);
         vm.set_module_loader(Box::new(FfiRuntimeLoader {
             state: state_pointer,
         }));
-        let previous_active_vm = self.active_vm;
         self.active_vm = (&mut vm as *mut Vm<'_>) as *mut core::ffi::c_void;
         let result = vm.execute(callable, args);
         let dap_snapshot = format_dap_stack_trace(&vm);
         self.active_vm = previous_active_vm;
         self.gas_remaining = vm.gas_remaining;
         std::mem::swap(&mut vm.module_cache, cache);
+        if !previous_active_vm.is_null() {
+            self.reentrant_vm_roots.pop();
+        }
         drop(vm);
         self.last_dap_snapshot = dap_snapshot;
         if !self.root_fiber.is_null() {

@@ -25,3 +25,8 @@ fn native_so_handle_stays_open_until_after_gc_heap_free_on_close() {
     library_native_cases::native_so::native_so_handle_stays_open_until_after_gc_heap_free_on_close(
     );
 }
+
+#[test]
+fn native_callbacks_are_reentrant_and_yield_across_boundary_is_rejected() {
+    library_native_cases::reentrant::native_callbacks_are_reentrant_and_yield_across_boundary_is_rejected();
+}
