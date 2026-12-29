@@ -1,15 +1,17 @@
 use core::ffi::{c_char, c_void};
 use core::mem::size_of;
-use core::ptr::{NonNull, null_mut};
+use core::ptr::{NonNull, null, null_mut};
+use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::ffi::CString;
 
 use crate::ffi::c_api::FfiStatus;
 use crate::gc::{ElaraAllocFn, GcAllocator};
 use crate::status::ElaraStatus;
-use crate::stdlib::gc::GcContext;
+use crate::stdlib::gc::{GcContext, GcError, GcModule, GcPersistent};
 use crate::value::{
     GcHeader, InternPool, MetamethodError, ObjArray, ObjBoxedI64, ObjString, ObjTable, ObjType,
-    Value, tostring_metamethod, val_from_i64,
+    ObjUserdata, UserdataDescriptor, Value, tostring_metamethod, val_from_i64,
 };
 use crate::vm::{
     DebugState, ELARA_CAP_SAFE_DEFAULT, ELARA_CAP_STDIO, ELARA_CAP_SYS_ENV, ErrorState,
@@ -17,6 +19,87 @@ use crate::vm::{
 };
 
 pub type ElaraNativeFn = unsafe extern "C" fn(*mut ElaraState, *mut ElaraCallContext) -> FfiStatus;
+pub type ElaraFinalizer = unsafe extern "C" fn(*mut ElaraState, *mut c_void, usize);
+pub type ElaraTraceFn = unsafe extern "C" fn(*mut ElaraState, *mut c_void);
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ElaraUserdataDesc {
+    pub type_name: *const c_char,
+    pub type_tag: u32,
+    pub finalize: Option<ElaraFinalizer>,
+    pub trace: Option<ElaraTraceFn>,
+}
+
+#[derive(Clone, Copy)]
+struct FfiUserdataInfo {
+    state: *mut ElaraState,
+    type_name: *const c_char,
+    size: usize,
+    finalize: Option<ElaraFinalizer>,
+    trace: Option<ElaraTraceFn>,
+}
+
+thread_local! {
+    static ACTIVE_FFI_STATE: Cell<*mut ElaraState> = const { Cell::new(null_mut()) };
+}
+
+pub(crate) fn with_ffi_gc_state<R>(state: *mut ElaraState, body: impl FnOnce() -> R) -> R {
+    let previous = ACTIVE_FFI_STATE.with(|slot| slot.replace(state));
+    let result = body();
+    ACTIVE_FFI_STATE.with(|slot| slot.set(previous));
+    result
+}
+
+pub(crate) fn is_active_ffi_state(state: *mut ElaraState) -> bool {
+    ACTIVE_FFI_STATE.with(|slot| slot.get() == state)
+}
+
+fn active_ffi_state() -> *mut ElaraState {
+    ACTIVE_FFI_STATE.with(|slot| slot.get())
+}
+
+unsafe fn ffi_userdata_finalize_adapter(data: *mut u8, _size: usize) {
+    let state = active_ffi_state();
+    if state.is_null() {
+        return;
+    }
+    // SAFETY: `state` is the live state hosting the current GC operation.
+    let info = unsafe { (*state).userdatas.remove(&(data as usize)) };
+    if let Some(info) = info
+        && let Some(finalize) = info.finalize
+    {
+        // SAFETY: The host finalizer pointer and payload belong to this userdata.
+        unsafe { finalize(info.state, data.cast::<c_void>(), info.size) };
+    }
+}
+
+unsafe fn ffi_userdata_trace_adapter(data: *mut u8) {
+    let state = active_ffi_state();
+    if state.is_null() {
+        return;
+    }
+    // SAFETY: `state` is the live state hosting the current GC operation.
+    let info = unsafe { (*state).userdatas.get(&(data as usize)).copied() };
+    if let Some(info) = info
+        && let Some(trace) = info.trace
+    {
+        // SAFETY: The host trace callback receives the userdata payload pointer.
+        unsafe { trace(info.state, data.cast::<c_void>()) };
+    }
+}
+
+unsafe fn ffi_emergency_gc(ud: *mut c_void) {
+    if ud.is_null() {
+        return;
+    }
+    let state = ud.cast::<ElaraState>();
+    with_ffi_gc_state(state, || {
+        // SAFETY: `state` is the live state installed as the allocator's ud.
+        let state_ref = unsafe { &mut *state };
+        let _ = state_ref.run_gc(true, 0);
+    });
+}
 
 pub struct ElaraCallContext {
     pub state: *mut ElaraState,
@@ -178,6 +261,8 @@ pub struct ElaraState {
     pub pending_error: Option<Value>,
     #[allow(clippy::vec_box)]
     native_descriptors: Vec<Box<FfiNativeData>>,
+    pub gc: GcPersistent,
+    userdatas: BTreeMap<usize, FfiUserdataInfo>,
 }
 
 impl ElaraState {
@@ -240,6 +325,150 @@ impl ElaraState {
                 ObjType::NativeFn,
             )
         }
+    }
+
+    pub fn new_userdata_value(
+        &mut self,
+        size: usize,
+        descriptor: Option<ElaraUserdataDesc>,
+    ) -> Option<(Value, *mut u8)> {
+        let descriptor = descriptor.unwrap_or(ElaraUserdataDesc {
+            type_name: null(),
+            type_tag: 0,
+            finalize: None,
+            trace: None,
+        });
+        let allocation_size = size.max(1);
+        let internal = UserdataDescriptor {
+            type_tag: descriptor.type_tag,
+            finalize: Some(ffi_userdata_finalize_adapter),
+            trace: descriptor
+                .trace
+                .map(|_| ffi_userdata_trace_adapter as crate::value::UserdataTrace),
+        };
+        let Some(userdata) = ObjUserdata::new(
+            &mut self.alloc,
+            &mut self.all_objects,
+            self.gc_color,
+            allocation_size,
+            internal,
+        ) else {
+            self.set_oom();
+            return None;
+        };
+        // SAFETY: `userdata` is a live ObjUserdata with allocated payload above.
+        let payload = unsafe { (*userdata.as_ptr()).payload };
+        let key = payload as usize;
+        let state_pointer: *mut ElaraState = self;
+        self.userdatas.insert(
+            key,
+            FfiUserdataInfo {
+                state: state_pointer,
+                type_name: descriptor.type_name,
+                size,
+                finalize: descriptor.finalize,
+                trace: descriptor.trace,
+            },
+        );
+        Some((
+            Value::from_obj(userdata.cast::<GcHeader>(), ObjType::Userdata),
+            payload,
+        ))
+    }
+
+    fn gc_roots(&self) -> (Vec<Value>, Vec<Value>, Vec<Value>, Vec<Value>) {
+        let mut roots = Vec::new();
+        let mut fiber_roots = Vec::new();
+        if let Some(header) = NonNull::new(self.root_fiber.cast::<GcHeader>()) {
+            fiber_roots.push(Value::from_obj(header, ObjType::Fiber));
+        }
+        if self.current_fiber != self.root_fiber
+            && let Some(header) = NonNull::new(self.current_fiber.cast::<GcHeader>())
+        {
+            fiber_roots.push(Value::from_obj(header, ObjType::Fiber));
+        }
+        let mut error_roots = Vec::new();
+        let push_string = |ptr: *mut ObjString, values: &mut Vec<Value>| {
+            if let Some(header) = NonNull::new(ptr.cast::<GcHeader>()) {
+                values.push(Value::from_obj(header, ObjType::String));
+            }
+        };
+        push_string(self.error.oom_string, &mut error_roots);
+        push_string(self.error.last_error, &mut error_roots);
+        if self.error.last_message.is_obj() {
+            error_roots.push(self.error.last_message);
+        }
+        for entry in self.error.trace_frames.iter().take(self.error.trace_count) {
+            push_string(entry.source_name, &mut error_roots);
+        }
+        if let Some(error) = self.pending_error {
+            roots.push(error);
+        }
+        if !self.active_context.is_null() {
+            // SAFETY: The active context lives for the enclosing native call.
+            let context = unsafe { &*self.active_context };
+            if !context.args.is_null() {
+                for index in 0..context.argc as usize {
+                    // SAFETY: `args` holds `argc` live Value slots.
+                    roots.push(unsafe { *context.args.add(index) });
+                }
+            }
+            if context.result.is_obj() {
+                roots.push(context.result);
+            }
+            if let Some(error) = context.error_payload {
+                roots.push(error);
+            }
+        }
+        (roots, fiber_roots, error_roots, self.host_roots.clone())
+    }
+
+    fn run_gc(&mut self, collect: bool, budget_us: u32) -> Result<bool, GcError> {
+        let (roots, fiber_roots, error_roots, host_roots) = self.gc_roots();
+        let mut all_roots = roots.clone();
+        all_roots.extend(fiber_roots.iter().copied());
+        all_roots.extend(error_roots.iter().copied());
+        all_roots.extend(host_roots.iter().copied());
+        let persistent = self.gc.clone();
+        let mut context = GcContext::new(
+            &mut self.alloc,
+            &mut self.all_objects,
+            &mut self.pool,
+            self.gc_color,
+        );
+        context.import_persistent(&persistent);
+        context.roots = roots;
+        context.fiber_roots = fiber_roots;
+        context.error_roots = error_roots;
+        context.host_roots = host_roots;
+        context.shade_roots(&all_roots);
+        let result = if collect {
+            GcModule::new().collect(&mut context, &[]).map(|_| false)
+        } else {
+            context.step_with_budget(budget_us)
+        };
+        let exported = context.export_persistent();
+        drop(context);
+        self.gc = exported;
+        self.gc_color = self.gc.current_white;
+        result
+    }
+
+    #[must_use]
+    pub fn userdata_type_name(&self, payload: *mut u8) -> *const c_char {
+        self.userdatas
+            .get(&(payload as usize))
+            .map_or(null(), |info| info.type_name)
+    }
+
+    pub fn gc_collect_full(&mut self) -> Result<(), GcError> {
+        let state = self as *mut ElaraState;
+        with_ffi_gc_state(state, || self.run_gc(true, 0).map(|_| ()))
+    }
+
+    pub fn gc_step(&mut self, budget_us: u32) -> Result<bool, GcError> {
+        let state = self as *mut ElaraState;
+        with_ffi_gc_state(state, || self.run_gc(false, budget_us))
     }
 
     pub fn new_int_value(&mut self, value: i64) -> Value {
@@ -398,8 +627,18 @@ pub fn open_with_config_value(config: ElaraConfig) -> *mut ElaraState {
         active_context: null_mut(),
         pending_error: None,
         native_descriptors: Vec::new(),
+        gc: GcPersistent::new(config.pause_budget_us),
+        userdatas: BTreeMap::new(),
     });
-    Box::into_raw(state)
+    let state = Box::into_raw(state);
+    // SAFETY: `state` is a live ElaraState and its allocator holds the same ud
+    // pointer for the duration of the state lifetime.
+    unsafe {
+        (*state)
+            .alloc
+            .set_emergency_gc(Some(ffi_emergency_gc), state.cast::<c_void>());
+    }
+    state
 }
 
 /// # Safety
@@ -410,13 +649,15 @@ pub unsafe fn close_state(state: *mut ElaraState) {
     }
     // SAFETY: The caller passes a pointer returned by open and not yet closed.
     let mut state = unsafe { Box::from_raw(state) };
-    {
+    let state_pointer = (&mut *state) as *mut ElaraState;
+    with_ffi_gc_state(state_pointer, || {
         let alloc = &mut state.alloc;
         let all_objects = &mut state.all_objects;
         let pool = &mut state.pool;
         let mut context = GcContext::new(alloc, all_objects, pool, state.gc_color);
         context.free_all_gc_objects();
-    }
+    });
     state.pool.clear_buckets(&mut state.alloc);
+    state.userdatas.clear();
     drop(state);
 }

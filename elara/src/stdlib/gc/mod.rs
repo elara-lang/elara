@@ -12,6 +12,44 @@ mod collector;
 mod mark;
 mod sweep;
 
+pub(crate) use mark::mark_value_from_trace;
+
+#[derive(Debug, Clone)]
+pub struct GcPersistent {
+    pub phase: GcPhase,
+    pub current_white: u8,
+    pub gc_threshold: usize,
+    pub pause_budget_us: u32,
+    pub work_units: u64,
+    pub work_budget: u64,
+    pub pause_multiplier: u32,
+    pub gray: Vec<*mut GcHeader>,
+    pub gray_again: Vec<*mut GcHeader>,
+    pub weak_tables: Vec<*mut ObjTable>,
+    pub sweep_current: *mut GcHeader,
+    pub sweep_prev: *mut GcHeader,
+}
+
+impl GcPersistent {
+    #[must_use]
+    pub fn new(pause_budget_us: u32) -> Self {
+        Self {
+            phase: GcPhase::Pause,
+            current_white: GC_WHITE0,
+            gc_threshold: 0,
+            pause_budget_us,
+            work_units: 0,
+            work_budget: 64 * 1024,
+            pause_multiplier: 200,
+            gray: Vec::new(),
+            gray_again: Vec::new(),
+            weak_tables: Vec::new(),
+            sweep_current: core::ptr::null_mut(),
+            sweep_prev: core::ptr::null_mut(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GcPhase {
     Pause,
@@ -182,6 +220,47 @@ impl<'a> GcContext<'a> {
 
     pub fn set_pause_budget(&mut self, budget_us: u32) {
         self.pause_budget_us = budget_us;
+    }
+
+    pub fn import_persistent(&mut self, persistent: &GcPersistent) {
+        self.phase = persistent.phase;
+        self.current_white = persistent.current_white;
+        self.gc_threshold = persistent.gc_threshold;
+        self.pause_budget_us = persistent.pause_budget_us;
+        self.work_units = persistent.work_units;
+        self.work_budget = persistent.work_budget;
+        self.pause_multiplier = persistent.pause_multiplier;
+        self.gray = persistent.gray.clone();
+        self.gray_again = persistent.gray_again.clone();
+        self.weak_tables = persistent.weak_tables.clone();
+        self.sweep_current = persistent.sweep_current;
+        self.sweep_prev = persistent.sweep_prev;
+    }
+
+    #[must_use]
+    pub fn export_persistent(&self) -> GcPersistent {
+        GcPersistent {
+            phase: self.phase,
+            current_white: self.current_white,
+            gc_threshold: self.gc_threshold,
+            pause_budget_us: self.pause_budget_us,
+            work_units: self.work_units,
+            work_budget: self.work_budget,
+            pause_multiplier: self.pause_multiplier,
+            gray: self.gray.clone(),
+            gray_again: self.gray_again.clone(),
+            weak_tables: self.weak_tables.clone(),
+            sweep_current: self.sweep_current,
+            sweep_prev: self.sweep_prev,
+        }
+    }
+
+    pub fn shade_roots(&mut self, values: &[Value]) {
+        for value in values {
+            if value.is_obj() {
+                mark::mark_header(value.as_obj(), &mut self.gray);
+            }
+        }
     }
 
     pub fn step_with_budget(&mut self, budget_us: u32) -> Result<bool, GcError> {

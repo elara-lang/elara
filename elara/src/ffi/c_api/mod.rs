@@ -9,9 +9,13 @@ use crate::ffi::state::{
 };
 use crate::status::ElaraStatus;
 
+mod gc;
 mod natives;
+mod userdata;
 mod values;
+pub use gc::*;
 pub use natives::*;
+pub use userdata::*;
 pub use values::*;
 
 pub const ELARA_API_VERSION: u32 = 1;
