@@ -154,6 +154,21 @@ int main(void) {
 }
 
 #[test]
+fn header_compiles_as_c99_and_cpp_with_warnings_denied() {
+    let source = r#"
+#include "elara.h"
+int main(void) {
+    elara_Config config = elara_default_config();
+    (void)config;
+    return ELARA_API_VERSION == elara_abi_version() ? 0 : 1;
+}
+"#;
+    let header_dir = std::path::Path::new("elara/include");
+    common::compile_c(source, header_dir, false).expect("C99 header check");
+    common::compile_c(source, header_dir, true).expect("C++17 header check");
+}
+
+#[test]
 fn ffi_containers_strings_conversions_and_type_predicates_validate_arguments() {
     use elara::ffi::FfiStatus;
     use elara::value::Value;

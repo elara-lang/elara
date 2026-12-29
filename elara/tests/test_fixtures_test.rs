@@ -71,3 +71,25 @@ fn with_temp_dir_removes_directory_even_on_panic() {
     common::assert_no_bytes_leak(state);
     elara::elara_close(state);
 }
+
+#[test]
+fn compile_c_accepts_header_as_c99_and_cpp_with_warnings_denied() {
+    let source = r#"
+#include "elara.h"
+int main(void) {
+    elara_Config config = elara_default_config();
+    (void)config;
+    return ELARA_API_VERSION == elara_abi_version() ? 0 : 1;
+}
+"#;
+    let header_dir = std::path::Path::new("elara/include");
+    common::compile_c(source, header_dir, false).expect("C99 header check");
+    common::compile_c(source, header_dir, true).expect("C++17 header check");
+    let error = common::compile_c(
+        "int main(void) { return missing_identifier; }",
+        header_dir,
+        false,
+    )
+    .expect_err("invalid source must fail");
+    assert!(error.contains("missing_identifier"), "{error}");
+}
