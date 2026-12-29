@@ -3,21 +3,24 @@ use core::ptr::NonNull;
 use crate::ast::{BinaryOp, UnaryOp};
 use crate::compiler::{
     Instruction, OP_ADD, OP_ADDI, OP_ARRAYSPREAD, OP_BAND, OP_BNOT, OP_BOR, OP_BXOR, OP_CALL,
-    OP_CALL_ARR, OP_CLOSE, OP_CLOSURE, OP_COALESCE, OP_CONCAT_N, OP_DIV, OP_EQ, OP_EQI,
-    OP_GETFIELD, OP_GETI, OP_GETTAB, OP_GETUPVAL, OP_JMP, OP_LE, OP_LEI, OP_LEN, OP_LOADBOOL,
-    OP_LOADI, OP_LOADK, OP_LOADNIL, OP_LT, OP_LTI, OP_MOD, OP_MOVE, OP_MUL, OP_NEWARRAY,
-    OP_NEWENUM, OP_NEWSTRUCT, OP_NEWTABLE, OP_NEWTUPLE, OP_NOT, OP_PCALL, OP_PCALL_ARR, OP_POW,
-    OP_RETURN, OP_SELF, OP_SETFIELD, OP_SETI, OP_SETLIST, OP_SETTAB, OP_SETUPVAL, OP_SHL, OP_SHR,
-    OP_SUB, OP_TAILCALL, OP_TAILCALL_ARR, OP_TEST, OP_TESTSET, OP_UNM, OP_VARARG, OP_YIELD,
-    ObjProto,
+    OP_CALL_ARR, OP_CHECKTYPE, OP_CLOSE, OP_CLOSURE, OP_COALESCE, OP_CONCAT_N, OP_DIV, OP_EQ,
+    OP_EQI, OP_FORIN, OP_FORLOOP, OP_FORPREP, OP_GETFIELD, OP_GETI, OP_GETTAB, OP_GETTAG,
+    OP_GETUPVAL, OP_IMPORT, OP_ISTYPE, OP_JMP, OP_LE, OP_LEI, OP_LEN, OP_LOADBOOL, OP_LOADI,
+    OP_LOADK, OP_LOADNIL, OP_LT, OP_LTI, OP_MOD, OP_MOVE, OP_MUL, OP_NEWARRAY, OP_NEWENUM,
+    OP_NEWSTRUCT, OP_NEWTABLE, OP_NEWTUPLE, OP_NOT, OP_PCALL, OP_PCALL_ARR, OP_POW, OP_RETURN,
+    OP_SELF, OP_SETFIELD, OP_SETI, OP_SETLIST, OP_SETTAB, OP_SETUPVAL, OP_SHL, OP_SHR, OP_SUB,
+    OP_TAILCALL, OP_TAILCALL_ARR, OP_TEST, OP_TESTSET, OP_UNM, OP_VARARG, OP_YIELD, ObjProto,
 };
 use crate::status::ElaraStatus;
+use crate::types::check_type;
 use crate::value::{
     GcHeader, ObjArray, ObjEnum, ObjEnumType, ObjString, ObjStruct, ObjStructType, ObjTuple,
     ObjType, Value, array_set,
 };
 
+use super::loops::LoopStep;
 use super::runtime::{ActiveFrame, ObjClosure, ObjNativeFn, Vm};
+use super::type_ops::{type_mismatch_message, type_ref_from_value};
 use super::{RaisedError, is_catchable_status};
 
 const REGISTER_ERROR: &str = "Register out of bounds";
@@ -255,6 +258,7 @@ impl<'a> Vm<'a> {
         self.open_top = 0;
         let outcome = self.run_loop(proto, closure, frame_id, &mut regs, &varargs);
         self.close_frame_upvalues(frame_id);
+        self.iterators.retain(|(frame, _), _| *frame != frame_id);
         self.frames.pop();
         self.open_top = frame_open_top;
         outcome
@@ -759,6 +763,66 @@ impl<'a> Vm<'a> {
                 OP_RETURN => {
                     let value = if b != 0 { reg(regs, a)? } else { Value::NIL };
                     return Ok(value);
+                }
+                OP_GETTAG => {
+                    let value = reg(regs, b)?;
+                    let tag = if value.is_obj_type(ObjType::Enum) {
+                        // SAFETY: The value tag was verified as ObjType::Enum.
+                        unsafe { (*value.as_obj().cast::<ObjEnum>()).variant as i64 }
+                    } else {
+                        -1
+                    };
+                    set_reg(regs, a, Value::from_i48(tag))?;
+                }
+                OP_ISTYPE => {
+                    let type_value = constant(proto, instruction.bx())?;
+                    let ty = type_ref_from_value(type_value)
+                        .ok_or_else(|| self.runtime_error("ISTYPE expects a type constant"))?;
+                    let value = reg(regs, a)?;
+                    set_reg(regs, a, Value::from_bool(check_type(value, &ty)))?;
+                }
+                OP_CHECKTYPE => {
+                    let type_value = constant(proto, instruction.bx())?;
+                    let ty = type_ref_from_value(type_value)
+                        .ok_or_else(|| self.runtime_error("CHECKTYPE expects a type constant"))?;
+                    let value = reg(regs, a)?;
+                    if !check_type(value, &ty) {
+                        return Err(RaisedError::runtime(
+                            type_mismatch_message(&ty, value),
+                            Value::NIL,
+                        ));
+                    }
+                }
+                OP_FORPREP => {
+                    if let LoopStep::Jump(target) =
+                        self.for_prep(regs, a, instruction.sbx(), pc, code_count)?
+                    {
+                        pc = target;
+                        continue;
+                    }
+                }
+                OP_FORLOOP => {
+                    if let LoopStep::Jump(target) =
+                        self.for_loop(regs, a, instruction.sbx(), pc, code_count)?
+                    {
+                        pc = target;
+                        continue;
+                    }
+                }
+                OP_FORIN => {
+                    if let LoopStep::Jump(target) =
+                        self.for_in(frame_id, regs, a, instruction.sbx(), pc, code_count)?
+                    {
+                        pc = target;
+                        continue;
+                    }
+                }
+                OP_IMPORT => {
+                    let key_value = constant(proto, instruction.bx())?;
+                    let key = key_bytes(key_value)?;
+                    let specifier = String::from_utf8_lossy(&key).into_owned();
+                    let exports = self.import_module(&specifier)?;
+                    set_reg(regs, a, exports)?;
                 }
                 OP_EQ | OP_LT | OP_LE => {
                     let left = reg(regs, b)?;

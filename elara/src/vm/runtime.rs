@@ -1,7 +1,8 @@
 use core::mem::size_of;
 use core::ptr::{NonNull, null_mut};
+use std::collections::BTreeMap;
 
-use crate::compiler::ObjProto;
+use crate::compiler::{IterableIterator, ObjProto};
 use crate::gc::GcAllocator;
 use crate::status::ElaraStatus;
 use crate::value::{
@@ -9,6 +10,7 @@ use crate::value::{
     table_from_entries,
 };
 
+use super::module::{ELARA_CAP_ALL, ModuleCache, ModuleError, RuntimeModuleLoader};
 use super::{ObjUpvalue, RaisedError};
 
 pub type NativeCall = for<'a> fn(&mut Vm<'a>, &[Value], usize) -> Result<Value, RaisedError>;
@@ -50,8 +52,11 @@ pub struct Vm<'a> {
     pub pool: &'a mut InternPool,
     pub gc_color: u8,
     pub open_top: usize,
+    pub module_cache: ModuleCache,
+    pub module_loader: Option<Box<dyn RuntimeModuleLoader>>,
     pub(super) frames: Vec<ActiveFrame>,
     pub(super) open_upvalues: Vec<OpenUpvalue>,
+    pub(super) iterators: BTreeMap<(u64, u8), IterableIterator>,
     pub(super) next_frame_id: u64,
 }
 
@@ -72,10 +77,35 @@ impl<'a> Vm<'a> {
             pool,
             gc_color,
             open_top: 0,
+            module_cache: ModuleCache::new(ELARA_CAP_ALL),
+            module_loader: None,
             frames: Vec::new(),
             open_upvalues: Vec::new(),
+            iterators: BTreeMap::new(),
             next_frame_id: 0,
         }
+    }
+
+    pub fn module_cache_mut(&mut self) -> &mut ModuleCache {
+        &mut self.module_cache
+    }
+
+    pub fn set_module_loader(&mut self, loader: Box<dyn RuntimeModuleLoader>) {
+        self.module_loader = Some(loader);
+    }
+
+    pub(super) fn import_module(&mut self, specifier: &str) -> Result<Value, RaisedError> {
+        let cache = &mut self.module_cache;
+        let loader = self.module_loader.as_deref_mut();
+        let result = match loader {
+            Some(loader) => cache.op_import(specifier, loader),
+            None => {
+                let mut fallback =
+                    |key: &str, _: &mut ModuleCache| Err(ModuleError::not_found(key));
+                cache.op_import(specifier, &mut fallback)
+            }
+        };
+        result.map_err(|error| RaisedError::at(error.status, error.message, Value::NIL))
     }
 
     fn link_header(&mut self, header: *mut GcHeader) {
