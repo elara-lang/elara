@@ -2,12 +2,13 @@ use core::ptr::NonNull;
 
 use crate::ast::{BinaryOp, UnaryOp};
 use crate::compiler::{
-    OP_ADD, OP_ADDI, OP_ARRAYSPREAD, OP_BAND, OP_BNOT, OP_BOR, OP_BXOR, OP_CALL, OP_CALL_ARR,
-    OP_CLOSE, OP_CLOSURE, OP_CONCAT_N, OP_DIV, OP_GETFIELD, OP_GETI, OP_GETTAB, OP_GETUPVAL,
-    OP_JMP, OP_LEN, OP_LOADBOOL, OP_LOADI, OP_LOADK, OP_LOADNIL, OP_MOD, OP_MOVE, OP_MUL,
-    OP_NEWARRAY, OP_NEWENUM, OP_NEWSTRUCT, OP_NEWTABLE, OP_NEWTUPLE, OP_NOT, OP_POW, OP_RETURN,
-    OP_SELF, OP_SETFIELD, OP_SETI, OP_SETLIST, OP_SETTAB, OP_SETUPVAL, OP_SHL, OP_SHR, OP_SUB,
-    OP_UNM, OP_VARARG, ObjProto,
+    Instruction, OP_ADD, OP_ADDI, OP_ARRAYSPREAD, OP_BAND, OP_BNOT, OP_BOR, OP_BXOR, OP_CALL,
+    OP_CALL_ARR, OP_CLOSE, OP_CLOSURE, OP_COALESCE, OP_CONCAT_N, OP_DIV, OP_EQ, OP_EQI,
+    OP_GETFIELD, OP_GETI, OP_GETTAB, OP_GETUPVAL, OP_JMP, OP_LE, OP_LEI, OP_LEN, OP_LOADBOOL,
+    OP_LOADI, OP_LOADK, OP_LOADNIL, OP_LT, OP_LTI, OP_MOD, OP_MOVE, OP_MUL, OP_NEWARRAY,
+    OP_NEWENUM, OP_NEWSTRUCT, OP_NEWTABLE, OP_NEWTUPLE, OP_NOT, OP_POW, OP_RETURN, OP_SELF,
+    OP_SETFIELD, OP_SETI, OP_SETLIST, OP_SETTAB, OP_SETUPVAL, OP_SHL, OP_SHR, OP_SUB, OP_TEST,
+    OP_TESTSET, OP_UNM, OP_VARARG, ObjProto,
 };
 use crate::status::ElaraStatus;
 use crate::value::{
@@ -46,6 +47,56 @@ fn constant(proto: *mut ObjProto, index: u16) -> Result<Value, RaisedError> {
     // SAFETY: `index < const_count`; `constants` owns `const_count` Values.
     let pointer = unsafe { (*proto).constants.add(index as usize) };
     Ok(unsafe { *pointer })
+}
+
+fn rk_value(proto: *mut ObjProto, regs: &[Value], operand: u8) -> Result<Value, RaisedError> {
+    if operand & 0x80 != 0 {
+        constant(proto, u16::from(operand & 0x7F))
+    } else {
+        reg(regs, operand)
+    }
+}
+
+fn trailing_jump(
+    code: *const Instruction,
+    pc: usize,
+    code_count: usize,
+) -> Result<Instruction, RaisedError> {
+    if pc + 1 >= code_count {
+        return Err(RaisedError::runtime(
+            "Conditional opcode must be followed by OP_JMP",
+            Value::NIL,
+        ));
+    }
+    // SAFETY: `pc + 1 < code_count` and code owns that many instructions.
+    let jump = unsafe { *code.add(pc + 1) };
+    if jump.opcode_raw() != OP_JMP {
+        return Err(RaisedError::runtime(
+            "Conditional opcode must be followed by OP_JMP",
+            Value::NIL,
+        ));
+    }
+    Ok(jump)
+}
+
+fn fused_target(
+    pc: usize,
+    jump: Instruction,
+    taken: bool,
+    code_count: usize,
+) -> Result<usize, RaisedError> {
+    let target = if taken {
+        pc as i64 + 2 + i64::from(jump.sj())
+    } else {
+        pc as i64 + 2
+    };
+    if target < 0 || target >= code_count as i64 {
+        return Err(RaisedError::runtime(
+            "Jump target out of bounds",
+            Value::NIL,
+        ));
+    }
+    Ok(target as usize)
 }
 
 fn key_bytes(value: Value) -> Result<Vec<u8>, RaisedError> {
@@ -350,18 +401,57 @@ impl<'a> Vm<'a> {
                 }
                 OP_GETFIELD => {
                     let object = reg(regs, b)?;
-                    let key = key_bytes(constant(proto, u16::from(c))?)?;
-                    let value = self.get_field(object, &key)?;
+                    let key_value = constant(proto, u16::from(c))?;
+                    let key = key_bytes(key_value)?;
+                    let value = if object.is_obj_type(ObjType::Table) {
+                        if let Some(value) = self.ic_table_get(proto, pc, object, key_value) {
+                            value
+                        } else {
+                            let value = self.get_field(object, &key)?;
+                            self.ic_table_update(proto, pc, object, key_value);
+                            value
+                        }
+                    } else if object.is_obj_type(ObjType::Struct)
+                        || object.is_obj_type(ObjType::Enum)
+                    {
+                        if let Some(value) = self.ic_struct_get(proto, pc, object, &key) {
+                            value
+                        } else {
+                            let value = self.get_field(object, &key)?;
+                            self.ic_struct_update(proto, pc, object, &key);
+                            value
+                        }
+                    } else {
+                        self.get_field(object, &key)?
+                    };
                     set_reg(regs, a, value)?;
                 }
                 OP_SETFIELD => {
                     let object = reg(regs, a)?;
                     let value = reg(regs, c)?;
-                    let key = key_bytes(constant(proto, u16::from(b))?)?;
+                    let key_value = constant(proto, u16::from(b))?;
+                    let key = key_bytes(key_value)?;
                     if object.is_obj_type(ObjType::StructType)
                         || object.is_obj_type(ObjType::EnumType)
                     {
                         self.register_method(object, &key, value)?;
+                    } else if object.is_obj_type(ObjType::Table) {
+                        let handled = !value.is_nil()
+                            && self.ic_table_write(proto, pc, object, key_value, value)?;
+                        if !handled {
+                            self.set_field(object, &key, value)?;
+                            self.ic_table_update(proto, pc, object, key_value);
+                        }
+                    } else if object.is_obj_type(ObjType::Struct)
+                        || object.is_obj_type(ObjType::Enum)
+                    {
+                        if self
+                            .ic_struct_write(proto, pc, object, &key, value)
+                            .is_none()
+                        {
+                            self.set_field(object, &key, value)?;
+                            self.ic_struct_update(proto, pc, object, &key);
+                        }
                     } else {
                         self.set_field(object, &key, value)?;
                     }
@@ -390,8 +480,33 @@ impl<'a> Vm<'a> {
                 }
                 OP_SELF => {
                     let receiver = reg(regs, b)?;
-                    let key = key_bytes(constant(proto, u16::from(c))?)?;
-                    let method = self.resolve_method(receiver, &key)?;
+                    let key_value = constant(proto, u16::from(c))?;
+                    let key = key_bytes(key_value)?;
+                    let method = if receiver.is_obj_type(ObjType::Table) {
+                        if let Some(method) = self.ic_table_get(proto, pc, receiver, key_value) {
+                            method
+                        } else {
+                            let method = self.resolve_method(receiver, &key)?;
+                            self.ic_table_update(proto, pc, receiver, key_value);
+                            method
+                        }
+                    } else if receiver.is_obj_type(ObjType::Struct)
+                        || receiver.is_obj_type(ObjType::Enum)
+                    {
+                        if let Some(methods) = self.ic_method_table(receiver) {
+                            if let Some(method) = self.ic_table_get(proto, pc, methods, key_value) {
+                                method
+                            } else {
+                                let method = self.resolve_method(receiver, &key)?;
+                                self.ic_table_update(proto, pc, methods, key_value);
+                                method
+                            }
+                        } else {
+                            self.resolve_method(receiver, &key)?
+                        }
+                    } else {
+                        self.resolve_method(receiver, &key)?
+                    };
                     set_reg(regs, a, method)?;
                     set_reg(regs, a.saturating_add(1), receiver)?;
                 }
@@ -556,6 +671,61 @@ impl<'a> Vm<'a> {
                 OP_RETURN => {
                     let value = if b != 0 { reg(regs, a)? } else { Value::NIL };
                     return Ok(value);
+                }
+                OP_EQ | OP_LT | OP_LE => {
+                    let left = reg(regs, b)?;
+                    let right = rk_value(proto, regs, c)?;
+                    let condition = match opcode {
+                        OP_EQ => self.equal_value(left, right)?,
+                        OP_LT => self.compare_value(BinaryOp::Lt, left, right)?,
+                        OP_LE => self.compare_value(BinaryOp::Le, left, right)?,
+                        _ => unreachable!(),
+                    };
+                    let taken = condition == (a != 0);
+                    let jump = trailing_jump(code, pc, code_count)?;
+                    pc = fused_target(pc, jump, taken, code_count)?;
+                    continue;
+                }
+                OP_EQI | OP_LTI | OP_LEI => {
+                    let left = reg(regs, b)?;
+                    let right = Value::from_i48(i64::from(c as i8));
+                    let condition = match opcode {
+                        OP_EQI => self.equal_value(left, right)?,
+                        OP_LTI => self.compare_value(BinaryOp::Lt, left, right)?,
+                        OP_LEI => self.compare_value(BinaryOp::Le, left, right)?,
+                        _ => unreachable!(),
+                    };
+                    let taken = condition == (a != 0);
+                    let jump = trailing_jump(code, pc, code_count)?;
+                    pc = fused_target(pc, jump, taken, code_count)?;
+                    continue;
+                }
+                OP_TEST => {
+                    let value = reg(regs, a)?;
+                    let taken = value.is_truthy() == (c != 0);
+                    let jump = trailing_jump(code, pc, code_count)?;
+                    pc = fused_target(pc, jump, taken, code_count)?;
+                    continue;
+                }
+                OP_TESTSET => {
+                    let value = reg(regs, b)?;
+                    let taken = value.is_truthy() == (c != 0);
+                    if taken {
+                        set_reg(regs, a, value)?;
+                    }
+                    let jump = trailing_jump(code, pc, code_count)?;
+                    pc = fused_target(pc, jump, taken, code_count)?;
+                    continue;
+                }
+                OP_COALESCE => {
+                    let value = reg(regs, b)?;
+                    let taken = !value.is_nil();
+                    if taken {
+                        set_reg(regs, a, value)?;
+                    }
+                    let jump = trailing_jump(code, pc, code_count)?;
+                    pc = fused_target(pc, jump, taken, code_count)?;
+                    continue;
                 }
                 OP_JMP => {
                     let target = pc as i64 + 1 + i64::from(instruction.sj());
