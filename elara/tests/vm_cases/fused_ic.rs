@@ -268,8 +268,29 @@ pub fn vm_fused_branches_and_inline_caches_produce_correct_results_on_mutation()
         let second = vm.execute(field_ic, &[table]).expect("mutated table read");
         assert_eq!(second, Value::from_i48(20));
         // SAFETY: The prototype is live while the VM is borrowed in this scope.
-        let field_slots = unsafe { &*(*field_ic_proto).ic_slots.add(0) };
-        assert_ne!(*field_slots, 0, "field cache slot must be populated");
+        assert_ne!(
+            unsafe { *(*field_ic_proto).ic_slots.add(0) },
+            0,
+            "field cache slot must be populated"
+        );
+        vm_call_table_set(&mut vm, table, key_a_value, Value::NIL);
+        assert_eq!(
+            vm.execute(field_ic, &[table])
+                .expect("deleted table key read"),
+            Value::NIL
+        );
+        // SAFETY: The prototype is live while the VM is borrowed in this scope.
+        assert_eq!(
+            unsafe { *(*field_ic_proto).ic_slots.add(0) },
+            0,
+            "deleted key must invalidate the cache"
+        );
+        vm_call_table_set(&mut vm, table, key_a_value, Value::from_i48(30));
+        assert_eq!(
+            vm.execute(field_ic, &[table])
+                .expect("reinserted table read"),
+            Value::from_i48(30)
+        );
 
         let field_names = [
             vm.new_string(b"a").expect("field a"),
@@ -317,6 +338,15 @@ pub fn vm_fused_branches_and_inline_caches_produce_correct_results_on_mutation()
             vm.execute(field_ic, &[instance_b]).expect("struct B read"),
             Value::from_i48(20)
         );
+        // SAFETY: The value tag was verified as ObjType::Struct and field 0 exists.
+        unsafe {
+            (*instance_a.as_obj().cast::<ObjStruct>()).fields_mut()[0] = Value::from_i48(77);
+        }
+        assert_eq!(
+            vm.execute(field_ic, &[instance_a])
+                .expect("mutated struct read"),
+            Value::from_i48(77)
+        );
 
         let old_method = vm.new_native("m", native_value, 1).expect("old method");
         let methods = vm.new_table(&[(key_m, old_method)]).expect("methods table");
@@ -350,8 +380,29 @@ pub fn vm_fused_branches_and_inline_caches_produce_correct_results_on_mutation()
             Value::from_i48(2)
         );
         // SAFETY: The prototype is live while the VM is borrowed in this scope.
-        let method_slots = unsafe { &*(*method_ic_proto).ic_slots.add(0) };
-        assert_ne!(*method_slots, 0, "method cache slot must be populated");
+        assert_ne!(
+            unsafe { *(*method_ic_proto).ic_slots.add(0) },
+            0,
+            "method cache slot must be populated"
+        );
+        vm_call_table_set(&mut vm, methods, key_m, Value::NIL);
+        let error = vm
+            .execute(method_ic, &[receiver])
+            .expect_err("deleted method must miss the cache");
+        assert!(
+            error.message.contains("Unknown method 'm'"),
+            "unexpected error: {}",
+            error.message
+        );
+        let restored = vm
+            .new_native("m", native_value, 3)
+            .expect("restored method");
+        vm_call_table_set(&mut vm, methods, key_m, restored);
+        assert_eq!(
+            vm.execute(method_ic, &[receiver])
+                .expect("restored method call"),
+            Value::from_i48(3)
+        );
 
         let table_value = vm.new_table(&[]).expect("frozen table");
         let key = vm.new_string(b"x").expect("frozen key");
