@@ -8,6 +8,8 @@ pub mod math_rounding;
 pub mod math_transcendental;
 pub mod prelude;
 mod registry;
+pub mod string_byte_char;
+pub mod string_indexing;
 mod support;
 pub mod tonumber;
 pub mod tostring;

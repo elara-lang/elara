@@ -25,3 +25,14 @@ fn math_min_max_clamp_preserve_selected_type_and_handle_nan() {
 fn math_random_is_deterministic_after_randomseed_and_respects_bounds() {
     stdlib_cases::math_random::math_random_is_deterministic_after_randomseed_and_respects_bounds();
 }
+
+#[test]
+fn string_indexing_and_length_are_zero_based_byte_based_and_immutable() {
+    stdlib_cases::string_indexing::string_indexing_and_length_are_zero_based_byte_based_and_immutable();
+}
+
+#[test]
+fn string_slice_find_byte_char_handle_negative_indexes_and_bounds() {
+    stdlib_cases::string_byte_char::string_slice_find_byte_char_handle_negative_indexes_and_bounds(
+    );
+}
