@@ -1,8 +1,15 @@
+use elara::ast::{Span, TypeExpr, TypeExprKind};
 use elara::compiler::bytecode::{
-    BYTECODE_MAGIC, BytecodeHeader, ENDIANNESS_LITTLE, FLAG_STRIP_DEBUG_INFO, HEADER_SIZE,
-    PTR_SIZE_COMPAT, VERSION_MAJOR, VERSION_MINOR, crc32c, encode_container,
+    BYTECODE_MAGIC, BuiltinTypeTag, BytecodeExport, BytecodeExportKind, BytecodeField,
+    BytecodeHeader, BytecodeInterface, BytecodeReader, BytecodeType, BytecodeTypeTable,
+    BytecodeVariant, ENDIANNESS_LITTLE, FLAG_STRIP_DEBUG_INFO, HEADER_SIZE, PTR_SIZE_COMPAT,
+    VERSION_MAJOR, VERSION_MINOR, crc32c, encode_container, encode_module_tables,
     encode_stripped_container, read_f64_le, read_i64_le, read_u16_le, read_u32_le, write_f64_le,
     write_i64_le, write_u16_le, write_u32_le,
+};
+use elara::compiler::{ModuleInterface, ModuleValueKind};
+use elara::types::{
+    EnumTypeDecl, FieldInfo, StructTypeDecl, TypeDeclInfo, TypeDeclKind, VariantInfo,
 };
 
 #[test]
@@ -58,4 +65,164 @@ fn bytecode_round_trips_types_interfaces_protos_constants_upvalues_and_line_tabl
         Some(stripped)
     );
     assert!(BytecodeHeader::decode(&encoded[..HEADER_SIZE - 1]).is_none());
+
+    let direct = BytecodeTypeTable {
+        types: vec![
+            BytecodeType::Builtin(BuiltinTypeTag::Bool),
+            BytecodeType::Optional(0),
+            BytecodeType::Tuple(vec![0, 1]),
+            BytecodeType::Struct {
+                name: "S".to_string(),
+                fields: vec![BytecodeField {
+                    name: "x".to_string(),
+                    type_index: 0,
+                }],
+            },
+            BytecodeType::Enum {
+                name: "E".to_string(),
+                variants: vec![
+                    BytecodeVariant {
+                        name: "A".to_string(),
+                        fields: Vec::new(),
+                    },
+                    BytecodeVariant {
+                        name: "B".to_string(),
+                        fields: vec![BytecodeField {
+                            name: "value".to_string(),
+                            type_index: 0,
+                        }],
+                    },
+                ],
+            },
+        ],
+    };
+    let mut direct_bytes = Vec::new();
+    direct.encode(&mut direct_bytes).expect("encode type table");
+    let mut direct_reader = BytecodeReader::new(&direct_bytes);
+    assert_eq!(
+        BytecodeTypeTable::decode(&mut direct_reader).expect("decode type table"),
+        direct
+    );
+    assert!(direct_reader.is_empty());
+    assert!(BytecodeTypeTable::decode(&mut BytecodeReader::new(&direct_bytes[..3])).is_err());
+
+    let span = Span {
+        start: 0,
+        end: 0,
+        line: 1,
+        column: 1,
+    };
+    let int_type = TypeExpr {
+        kind: TypeExprKind::Named("int".to_string()),
+        span,
+    };
+    let point = TypeDeclInfo {
+        name: "Point".to_string(),
+        kind: TypeDeclKind::Struct(StructTypeDecl {
+            name: "Point".to_string(),
+            fields: vec![FieldInfo {
+                name: "x".to_string(),
+                ty: int_type.clone(),
+                span,
+            }],
+            span,
+        }),
+        span,
+    };
+    let shape = TypeDeclInfo {
+        name: "Shape".to_string(),
+        kind: TypeDeclKind::Enum(EnumTypeDecl {
+            name: "Shape".to_string(),
+            variants: vec![
+                VariantInfo {
+                    name: "Circle".to_string(),
+                    fields: Vec::new(),
+                    span,
+                },
+                VariantInfo {
+                    name: "Rect".to_string(),
+                    fields: vec![
+                        FieldInfo {
+                            name: "w".to_string(),
+                            ty: int_type.clone(),
+                            span,
+                        },
+                        FieldInfo {
+                            name: "h".to_string(),
+                            ty: int_type,
+                            span,
+                        },
+                    ],
+                    span,
+                },
+            ],
+            span,
+        }),
+        span,
+    };
+    let mut interface = ModuleInterface::default();
+    interface
+        .values
+        .insert("run".to_string(), ModuleValueKind::Function);
+    interface.exported_types.insert("Point".to_string());
+    interface.exported_types.insert("Shape".to_string());
+    interface.types.insert("Point".to_string(), point);
+    interface.types.insert("Shape".to_string(), shape);
+    let (module_types, module_exports) =
+        encode_module_tables(&interface).expect("encode module tables");
+    assert_eq!(
+        module_exports.exports,
+        vec![
+            BytecodeExport {
+                name: "run".to_string(),
+                kind: BytecodeExportKind::Value,
+            },
+            BytecodeExport {
+                name: "Point".to_string(),
+                kind: BytecodeExportKind::Type(1),
+            },
+            BytecodeExport {
+                name: "Shape".to_string(),
+                kind: BytecodeExportKind::Type(2),
+            },
+        ]
+    );
+    let mut module_payload = Vec::new();
+    module_types
+        .encode(&mut module_payload)
+        .expect("encode module types");
+    module_exports
+        .encode(&mut module_payload)
+        .expect("encode module exports");
+    let mut module_reader = BytecodeReader::new(&module_payload);
+    assert_eq!(
+        BytecodeTypeTable::decode(&mut module_reader).expect("decode module types"),
+        module_types
+    );
+    assert_eq!(
+        BytecodeInterface::decode(&mut module_reader).expect("decode module exports"),
+        module_exports
+    );
+    assert!(module_reader.is_empty());
+
+    let too_long = BytecodeTypeTable {
+        types: vec![BytecodeType::Struct {
+            name: "a".repeat(256),
+            fields: Vec::new(),
+        }],
+    };
+    assert!(too_long.encode(&mut Vec::new()).is_err());
+    let duplicate = BytecodeInterface {
+        exports: vec![
+            BytecodeExport {
+                name: "x".to_string(),
+                kind: BytecodeExportKind::Value,
+            },
+            BytecodeExport {
+                name: "x".to_string(),
+                kind: BytecodeExportKind::Value,
+            },
+        ],
+    };
+    assert!(duplicate.encode(&mut Vec::new()).is_err());
 }
