@@ -192,6 +192,12 @@ fn compile_module_internal(
                 column: error.column,
             }
         })?;
+    crate::types::check_module(module, &module_types).map_err(|error| CompileError {
+        status: error.status,
+        message: error.message,
+        line: error.line,
+        column: error.column,
+    })?;
     let mut compiler = Compiler::new(module_types);
     compiler.scopes.push(prelude_scope());
     compiler.push_scope();
