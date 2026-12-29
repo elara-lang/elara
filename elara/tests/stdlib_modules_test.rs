@@ -88,6 +88,11 @@ fn string_functions_report_exact_type_and_arity_errors() {
 }
 
 #[test]
+fn sys_telemetry_reports_clock_memory_gas_and_version() {
+    stdlib_cases::sys_telemetry::sys_telemetry_reports_clock_memory_gas_and_version();
+}
+
+#[test]
 fn table_helpers_preserve_iteration_order_and_respect_frozen_and_valid_keys() {
     stdlib_cases::table_helpers::table_helpers_preserve_iteration_order_and_respect_frozen_and_valid_keys();
 }
