@@ -85,7 +85,12 @@ impl<'a> Parser<'a> {
     pub(super) fn parse_statement(&mut self) -> Result<Stmt, ParseError> {
         let start = self.current;
         match start.kind {
-            TokenKind::KwType => {
+            TokenKind::KwType
+                if matches!(
+                    self.peek_next_kind(),
+                    Some(TokenKind::Ident | TokenKind::KwNil)
+                ) =>
+            {
                 let decl = self.parse_type_decl()?;
                 let span = decl.span;
                 Ok(Stmt {

@@ -37,7 +37,7 @@ pub fn value_type_name(value: Value) -> String {
     }
 }
 
-pub(super) fn value_struct_name(value: Value) -> Option<String> {
+pub fn value_struct_name(value: Value) -> Option<String> {
     if !value.is_obj_type(ObjType::Struct) {
         return None;
     }
@@ -47,7 +47,7 @@ pub(super) fn value_struct_name(value: Value) -> Option<String> {
     struct_descriptor_name(descriptor)
 }
 
-pub(super) fn value_enum_name(value: Value) -> Option<String> {
+pub fn value_enum_name(value: Value) -> Option<String> {
     if !value.is_obj_type(ObjType::Enum) {
         return None;
     }

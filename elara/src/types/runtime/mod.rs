@@ -15,9 +15,7 @@ pub use boundaries::{
     check_parameter, check_pattern_binding, check_return, check_struct_construction,
     check_struct_field_assignment, pattern_binding_matches,
 };
-pub use names::value_type_name;
-
-use names::{value_enum_name, value_struct_name};
+pub use names::{value_enum_name, value_struct_name, value_type_name};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuntimeTypeError {

@@ -2,6 +2,7 @@ pub mod error;
 pub mod fiber;
 pub mod intrinsics;
 pub mod module;
+pub mod prelude;
 pub mod upvalue;
 
 pub use error::{
@@ -20,4 +21,5 @@ pub use module::{
     ELARA_CAP_STDIO, ELARA_CAP_STRING, ELARA_CAP_SYS_ENV, ELARA_CAP_TABLE, MODULE_LOADING_SENTINEL,
     MODULE_LOADING_SENTINEL_VALUE, ModuleCache, ModuleError, RuntimeModuleLoader, table_is_frozen,
 };
+pub use prelude::{PreludeContext, PreludeInvoker, PreludeRuntime};
 pub use upvalue::ObjUpvalue;
