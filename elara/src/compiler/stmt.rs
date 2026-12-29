@@ -230,6 +230,12 @@ impl Compiler {
                         ));
                     }
                     SymbolKind::Const | SymbolKind::Function | SymbolKind::Prelude => {
+                        if name == "pcall" && symbol.kind == SymbolKind::Prelude {
+                            return Err(CompileError::syntax(
+                                "pcall is a compiler intrinsic and cannot be used as a value",
+                                target.span,
+                            ));
+                        }
                         return Err(CompileError::syntax(
                             format!("Cannot assign to const '{name}'"),
                             target.span,

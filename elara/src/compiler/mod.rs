@@ -21,6 +21,7 @@ mod loops;
 mod matcher;
 mod methods;
 mod pattern_validate;
+mod pcall;
 mod place;
 mod range;
 mod returns;
@@ -45,8 +46,9 @@ pub use ir::{
     CompiledBlockValue, CompiledBranch, CompiledCall, CompiledCapture, CompiledClose,
     CompiledDefer, CompiledDeferKind, CompiledElseBranch, CompiledExpr, CompiledExprKind,
     CompiledFunction, CompiledIf, CompiledIterableBinding, CompiledIterableBindings, CompiledLoop,
-    CompiledLoopControl, CompiledLoopKind, CompiledModule, CompiledPlace, CompiledPlaceKind,
-    CompiledRangeBinding, CompiledReturn, ConstValue, LoopControlKind, Truthiness,
+    CompiledLoopControl, CompiledLoopKind, CompiledModule, CompiledPcall, CompiledPlace,
+    CompiledPlaceKind, CompiledRangeBinding, CompiledReturn, ConstValue, LoopControlKind,
+    PcallKind, Truthiness,
 };
 pub use iterable::{IterableError, IterableItem, IterableIterator, IterableValue};
 pub use matcher::{
@@ -54,6 +56,7 @@ pub use matcher::{
 };
 pub use methods::{ARRAY_METHODS, MethodError, ResolvedMethod, resolve_method};
 pub use pattern_validate::validate_pattern;
+pub use pcall::{PcallContext, PcallInvoker, protected_call};
 pub use place::{PlaceError, check_array_write_index, check_table_write_target};
 pub use range::{RangeError, RangeIterator, RangeNumber};
 pub use tailcall::{TailCallError, TailCallRuntime, TraceEntry};
@@ -110,6 +113,7 @@ pub(super) struct Compiler {
     pub(super) module_returns: Vec<CompiledReturn>,
     pub(super) module_closes: Vec<CompiledClose>,
     pub(super) module_calls: Vec<CompiledCall>,
+    pub(super) module_pcalls: Vec<CompiledPcall>,
     pub(super) module_hoisted_functions: BTreeSet<String>,
     pub(super) functions: Vec<CompiledFunction>,
     pub(super) current_function: Option<usize>,
@@ -151,6 +155,7 @@ pub fn compile_module(module: &Module) -> Result<CompiledModule, CompileError> {
         returns: compiler.module_returns,
         closes: compiler.module_closes,
         calls: compiler.module_calls,
+        pcalls: compiler.module_pcalls,
         register_count: compiler.register_high_water,
     })
 }
@@ -170,6 +175,7 @@ impl Compiler {
             module_returns: Vec::new(),
             module_closes: Vec::new(),
             module_calls: Vec::new(),
+            module_pcalls: Vec::new(),
             module_hoisted_functions: BTreeSet::new(),
             functions: Vec::new(),
             current_function: None,
@@ -455,6 +461,14 @@ impl Compiler {
         }
     }
 
+    pub(super) fn record_pcall(&mut self, pcall: CompiledPcall) {
+        if let Some(index) = self.current_function {
+            self.functions[index].pcalls.push(pcall);
+        } else {
+            self.module_pcalls.push(pcall);
+        }
+    }
+
     pub(super) fn compile_function(
         &mut self,
         name: &str,
@@ -481,6 +495,7 @@ impl Compiler {
             returns: Vec::new(),
             closes: Vec::new(),
             calls: Vec::new(),
+            pcalls: Vec::new(),
             register_count: 0,
         });
         let saved_next = self.next_register;
