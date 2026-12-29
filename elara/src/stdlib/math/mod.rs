@@ -9,6 +9,7 @@ use crate::value::{GcHeader, InternPool, ObjBoxedI64, ObjType, Value, val_from_i
 mod constants;
 mod predicates;
 mod rounding;
+mod transcendental;
 
 pub use constants::{E, INF, MAX_I48, MAX_INT, MIN_I48, MIN_INT, MathConstants, NAN, PI, TAU};
 
@@ -136,6 +137,23 @@ impl MathModule {
         };
         Err(MathError::runtime(format!(
             "math.{function} expects {expected} {argument}"
+        )))
+    }
+
+    pub(super) fn check_arity_range(
+        function: &str,
+        args: &[Value],
+        min: usize,
+        max: usize,
+    ) -> Result<(), MathError> {
+        if min == max {
+            return Self::check_arity(function, args, min);
+        }
+        if args.len() >= min && args.len() <= max {
+            return Ok(());
+        }
+        Err(MathError::runtime(format!(
+            "math.{function} expects {min} or {max} arguments"
         )))
     }
 
