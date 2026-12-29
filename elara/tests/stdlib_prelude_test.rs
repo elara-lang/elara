@@ -12,6 +12,11 @@ fn prelude_bindings_are_auto_available_shadowable_and_print_respects_capability(
 }
 
 #[test]
+fn tonumber_parses_radices_and_returns_nil_on_invalid_input() {
+    stdlib_cases::tonumber::tonumber_parses_radices_and_returns_nil_on_invalid_input();
+}
+
+#[test]
 fn tostring_formats_all_types_and_uses_tostring_metamethods() {
     stdlib_cases::tostring::tostring_formats_all_types_and_uses_tostring_metamethods();
 }

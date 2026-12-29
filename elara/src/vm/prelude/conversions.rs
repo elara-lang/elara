@@ -70,6 +70,59 @@ impl PreludeRuntime {
             Value::NIL,
         ))
     }
+
+    pub fn tonumber(
+        &self,
+        context: &mut PreludeContext<'_>,
+        args: &[Value],
+    ) -> Result<Value, RaisedError> {
+        if args.is_empty() || args.len() > 2 {
+            return Err(arity_error("tonumber expects 1 or 2 arguments"));
+        }
+        let value = args[0];
+        let base = match args.get(1) {
+            Some(base) => {
+                if !base.is_int() {
+                    return Err(RaisedError::runtime(
+                        "tonumber base must be an int",
+                        Value::NIL,
+                    ));
+                }
+                let raw = base.to_i64().unwrap_or(0);
+                if !(2..=36).contains(&raw) {
+                    return Err(RaisedError::runtime(
+                        "tonumber base must be between 2 and 36",
+                        Value::NIL,
+                    ));
+                }
+                Some(raw as u32)
+            }
+            None => None,
+        };
+        if let Some(radix) = base {
+            if !value.is_obj_type(ObjType::String) {
+                return Ok(Value::NIL);
+            }
+            let text = string_text(value);
+            let Some(parsed) = parse_int_base_text(&text, radix) else {
+                return Ok(Value::NIL);
+            };
+            return context.int_value(parsed);
+        }
+        if value.is_int() || value.is_float() {
+            return Ok(value);
+        }
+        if value.is_obj_type(ObjType::String) {
+            let text = string_text(value);
+            if let Some(parsed) = parse_int_text(&text) {
+                return context.int_value(parsed);
+            }
+            if let Some(parsed) = parse_float_text(&text) {
+                return Ok(Value::from_f64(parsed));
+            }
+        }
+        Ok(Value::NIL)
+    }
 }
 
 fn string_text(value: Value) -> String {
@@ -92,6 +145,28 @@ pub(super) fn parse_int_text(text: &str) -> Option<i64> {
             (10, rest)
         };
     let cleaned = validate_radix_digits(digits, radix)?;
+    let signed = if negative {
+        format!("-{cleaned}")
+    } else {
+        cleaned
+    };
+    i64::from_str_radix(&signed, radix).ok()
+}
+
+pub(super) fn parse_int_base_text(text: &str, radix: u32) -> Option<i64> {
+    let trimmed = text.trim_matches(|character: char| character.is_ascii_whitespace());
+    let (negative, rest) = split_sign(trimmed);
+    if rest.is_empty() {
+        return None;
+    }
+    let mut cleaned = String::with_capacity(rest.len());
+    for byte in rest.bytes() {
+        let digit = digit_value(byte)?;
+        if digit >= radix {
+            return None;
+        }
+        cleaned.push(byte as char);
+    }
     let signed = if negative {
         format!("-{cleaned}")
     } else {
@@ -135,6 +210,15 @@ fn split_sign(text: &str) -> (bool, &str) {
     }
 }
 
+fn digit_value(byte: u8) -> Option<u32> {
+    match byte {
+        b'0'..=b'9' => Some(u32::from(byte - b'0')),
+        b'a'..=b'z' => Some(u32::from(byte - b'a') + 10),
+        b'A'..=b'Z' => Some(u32::from(byte - b'A') + 10),
+        _ => None,
+    }
+}
+
 fn validate_radix_digits(digits: &str, radix: u32) -> Option<String> {
     let bytes = digits.as_bytes();
     if bytes.is_empty() {
@@ -150,12 +234,7 @@ fn validate_radix_digits(digits: &str, radix: u32) -> Option<String> {
             previous_digit = false;
             continue;
         }
-        let digit = match byte {
-            b'0'..=b'9' => u32::from(byte - b'0'),
-            b'a'..=b'f' => u32::from(byte - b'a') + 10,
-            b'A'..=b'F' => u32::from(byte - b'A') + 10,
-            _ => return None,
-        };
+        let digit = digit_value(byte)?;
         if digit >= radix {
             return None;
         }
