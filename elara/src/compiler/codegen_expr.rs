@@ -1,17 +1,21 @@
-use crate::ast::{Arg, Expr, ExprKind, Literal, MapKey, Span};
+use crate::ast::{Arg, BinaryOp, Expr, ExprKind, InterpPart, Literal, MapKey, Span, UnaryOp};
 use crate::types::decl::TypeDeclKind;
 
-use super::codegen::{emit_const_load, emit_control_flow_function, emit_expr_load};
+use super::codegen::{emit_control_flow_function, emit_expr_load};
+use super::folding::fold_constant_expr;
 use super::interface::ModuleInterface;
 use super::opcode::{
-    Instruction, OP_ARRAYSPREAD, OP_CALL, OP_CALL_ARR, OP_CLOSURE, OP_LOADK, OP_LOADNIL,
-    OP_NEWARRAY, OP_NEWENUM, OP_NEWSTRUCT, OP_NEWTABLE, OP_NEWTUPLE, OP_PCALL, OP_PCALL_ARR,
-    OP_SELF, OP_SETFIELD, OP_SETLIST, OP_SETTAB,
+    Instruction, OP_ADD, OP_ARRAYSPREAD, OP_BAND, OP_BNOT, OP_BOR, OP_BXOR, OP_CALL, OP_CALL_ARR,
+    OP_CLOSURE, OP_COALESCE, OP_CONCAT_N, OP_DIV, OP_EQ, OP_GETFIELD, OP_GETTAB, OP_IN, OP_JMP,
+    OP_LE, OP_LEN, OP_LOADBOOL, OP_LOADI, OP_LOADK, OP_LOADNIL, OP_LT, OP_MOD, OP_MUL, OP_NEWARRAY,
+    OP_NEWENUM, OP_NEWSTRUCT, OP_NEWTABLE, OP_NEWTUPLE, OP_NOT, OP_PCALL, OP_PCALL_ARR, OP_POW,
+    OP_SELF, OP_SETFIELD, OP_SETLIST, OP_SETTAB, OP_SHL, OP_SHR, OP_SUB, OP_TEST, OP_UNM,
 };
 use super::proto::{ObjProto, PROTO_FLAG_MODULE, ProtoBuilder, ProtoContext};
 use super::{CompileError, CompiledCall, CompiledModule, CompiledPcall, ConstValue, PcallKind};
 
 const TEMP: u8 = 253;
+const RK_TEMP: u8 = 100;
 
 fn string_constant(
     builder: &mut ProtoBuilder,
@@ -32,6 +36,177 @@ fn literal_const(literal: &Literal) -> ConstValue {
     }
 }
 
+pub(super) fn emit_const_value(
+    builder: &mut ProtoBuilder,
+    context: &mut ProtoContext<'_>,
+    value: &ConstValue,
+    target_reg: u8,
+    line: u32,
+) -> Result<(), CompileError> {
+    match value {
+        ConstValue::Nil => {
+            builder.emit(Instruction::make_abc(OP_LOADNIL, target_reg, 1, 0), line);
+        }
+        ConstValue::Bool(value) => {
+            builder.emit(
+                Instruction::make_abc(OP_LOADBOOL, target_reg, u8::from(*value), 0),
+                line,
+            );
+        }
+        ConstValue::Int(value) if (-32767..=32768).contains(value) => {
+            builder.emit(
+                Instruction::make_asbx(OP_LOADI, target_reg, *value as i32),
+                line,
+            );
+        }
+        _ => {
+            let index = builder.add_constant_value(
+                context,
+                value.clone(),
+                Span {
+                    start: 0,
+                    end: 0,
+                    line,
+                    column: 1,
+                },
+            )?;
+            builder.emit(Instruction::make_abx(OP_LOADK, target_reg, index), line);
+        }
+    }
+    Ok(())
+}
+
+fn patch_jump(builder: &mut ProtoBuilder, index: u32, target: u32) {
+    let offset = target as i32 - (index as i32 + 1);
+    let instruction = &mut builder.code[index as usize];
+    *instruction = Instruction::make_sj(instruction.opcode_raw(), offset);
+}
+
+fn emit_block_value(
+    builder: &mut ProtoBuilder,
+    context: &mut ProtoContext<'_>,
+    interface: &ModuleInterface,
+    block: &crate::ast::Block,
+    target_reg: u8,
+    line: u32,
+) -> Result<(), CompileError> {
+    match block.value_expression() {
+        Some(expr) => emit_expr_sequence(builder, context, interface, expr, target_reg),
+        None => {
+            builder.emit(Instruction::make_abc(OP_LOADNIL, target_reg, 1, 0), line);
+            Ok(())
+        }
+    }
+}
+
+fn emit_if_expression(
+    builder: &mut ProtoBuilder,
+    context: &mut ProtoContext<'_>,
+    interface: &ModuleInterface,
+    if_expr: &crate::ast::IfExpr,
+    target_reg: u8,
+) -> Result<(), CompileError> {
+    let line = if_expr.span.line;
+    if let Some(value) = fold_constant_expr(&if_expr.condition) {
+        if value.is_truthy() {
+            return emit_block_value(
+                builder,
+                context,
+                interface,
+                &if_expr.then_block,
+                target_reg,
+                line,
+            );
+        }
+        return match &if_expr.else_branch {
+            Some(branch) => match branch.as_ref() {
+                crate::ast::ElseBranch::If(nested) => {
+                    emit_if_expression(builder, context, interface, nested, target_reg)
+                }
+                crate::ast::ElseBranch::Block(block) => {
+                    emit_block_value(builder, context, interface, block, target_reg, line)
+                }
+            },
+            None => {
+                builder.emit(Instruction::make_abc(OP_LOADNIL, target_reg, 1, 0), line);
+                Ok(())
+            }
+        };
+    }
+    emit_expr_sequence(builder, context, interface, &if_expr.condition, target_reg)?;
+    builder.emit(Instruction::make_abc(OP_TEST, target_reg, 0, 0), line);
+    let false_jump = builder.emit(Instruction::make_sj(OP_JMP, 0), line);
+    emit_block_value(
+        builder,
+        context,
+        interface,
+        &if_expr.then_block,
+        target_reg,
+        line,
+    )?;
+    let end_jump = builder.emit(Instruction::make_sj(OP_JMP, 0), line);
+    let false_start = builder.code.len() as u32;
+    patch_jump(builder, false_jump, false_start);
+    match &if_expr.else_branch {
+        Some(branch) => match branch.as_ref() {
+            crate::ast::ElseBranch::If(nested) => {
+                emit_if_expression(builder, context, interface, nested, target_reg)?;
+            }
+            crate::ast::ElseBranch::Block(block) => {
+                emit_block_value(builder, context, interface, block, target_reg, line)?;
+            }
+        },
+        None => {
+            builder.emit(Instruction::make_abc(OP_LOADNIL, target_reg, 1, 0), line);
+        }
+    }
+    let end = builder.code.len() as u32;
+    patch_jump(builder, end_jump, end);
+    Ok(())
+}
+
+fn emit_comparison(
+    builder: &mut ProtoBuilder,
+    context: &mut ProtoContext<'_>,
+    interface: &ModuleInterface,
+    expr: &Expr,
+    target_reg: u8,
+) -> Result<(), CompileError> {
+    let ExprKind::Binary { op, left, right } = &expr.kind else {
+        return Ok(());
+    };
+    let line = expr.span.line;
+    let (opcode, expected, swap) = match op {
+        BinaryOp::Eq => (OP_EQ, 1, false),
+        BinaryOp::Ne => (OP_EQ, 0, false),
+        BinaryOp::Lt => (OP_LT, 1, false),
+        BinaryOp::Le => (OP_LE, 1, false),
+        BinaryOp::Gt => (OP_LT, 1, true),
+        BinaryOp::Ge => (OP_LE, 1, true),
+        _ => unreachable!(),
+    };
+    if swap {
+        emit_expr_sequence(builder, context, interface, right, target_reg)?;
+        emit_expr_sequence(builder, context, interface, left, RK_TEMP)?;
+    } else {
+        emit_expr_sequence(builder, context, interface, left, target_reg)?;
+        emit_expr_sequence(builder, context, interface, right, RK_TEMP)?;
+    }
+    builder.emit(
+        Instruction::make_abc(opcode, expected, target_reg, RK_TEMP),
+        line,
+    );
+    let true_jump = builder.emit(Instruction::make_sj(OP_JMP, 0), line);
+    builder.emit(Instruction::make_abc(OP_LOADBOOL, target_reg, 0, 0), line);
+    let end_jump = builder.emit(Instruction::make_sj(OP_JMP, 0), line);
+    let true_label = builder.code.len() as u32;
+    patch_jump(builder, true_jump, true_label);
+    builder.emit(Instruction::make_abc(OP_LOADBOOL, target_reg, 1, 0), line);
+    let end = builder.code.len() as u32;
+    patch_jump(builder, end_jump, end);
+    Ok(())
+}
+
 pub fn emit_expr_sequence(
     builder: &mut ProtoBuilder,
     context: &mut ProtoContext<'_>,
@@ -40,12 +215,166 @@ pub fn emit_expr_sequence(
     target_reg: u8,
 ) -> Result<(), CompileError> {
     let line = expr.span.line;
+    if let Some(value) = fold_constant_expr(expr) {
+        return emit_const_value(builder, context, &value, target_reg, line);
+    }
     match &expr.kind {
         ExprKind::Literal(literal) => {
-            emit_const_load(builder, &literal_const(literal), target_reg, line);
+            let value = literal_const(literal);
+            emit_const_value(builder, context, &value, target_reg, line)?;
         }
         ExprKind::Ident(_) | ExprKind::SelfExpr => {
             builder.emit(Instruction::make_abc(OP_LOADNIL, target_reg, 1, 0), line);
+        }
+        ExprKind::Unary { op, expr: operand } => {
+            emit_expr_sequence(builder, context, interface, operand, target_reg)?;
+            let opcode = match op {
+                UnaryOp::Neg => OP_UNM,
+                UnaryOp::Not => OP_NOT,
+                UnaryOp::BitNot => OP_BNOT,
+                UnaryOp::Len => OP_LEN,
+            };
+            builder.emit(
+                Instruction::make_abc(opcode, target_reg, target_reg, 0),
+                line,
+            );
+        }
+        ExprKind::Binary { op, left, right } => match op {
+            BinaryOp::Eq
+            | BinaryOp::Ne
+            | BinaryOp::Lt
+            | BinaryOp::Le
+            | BinaryOp::Gt
+            | BinaryOp::Ge => {
+                emit_comparison(builder, context, interface, expr, target_reg)?;
+            }
+            BinaryOp::And => {
+                emit_expr_sequence(builder, context, interface, left, target_reg)?;
+                builder.emit(Instruction::make_abc(OP_TEST, target_reg, 0, 0), line);
+                let end_jump = builder.emit(Instruction::make_sj(OP_JMP, 0), line);
+                emit_expr_sequence(builder, context, interface, right, target_reg)?;
+                let end = builder.code.len() as u32;
+                patch_jump(builder, end_jump, end);
+            }
+            BinaryOp::Or => {
+                emit_expr_sequence(builder, context, interface, left, target_reg)?;
+                builder.emit(Instruction::make_abc(OP_TEST, target_reg, 0, 1), line);
+                let end_jump = builder.emit(Instruction::make_sj(OP_JMP, 0), line);
+                emit_expr_sequence(builder, context, interface, right, target_reg)?;
+                let end = builder.code.len() as u32;
+                patch_jump(builder, end_jump, end);
+            }
+            BinaryOp::NullCoalesce => {
+                emit_expr_sequence(builder, context, interface, left, target_reg)?;
+                builder.emit(
+                    Instruction::make_abc(OP_COALESCE, target_reg, target_reg, 0),
+                    line,
+                );
+                let end_jump = builder.emit(Instruction::make_sj(OP_JMP, 0), line);
+                emit_expr_sequence(builder, context, interface, right, target_reg)?;
+                let end = builder.code.len() as u32;
+                patch_jump(builder, end_jump, end);
+            }
+            BinaryOp::In => {
+                emit_expr_sequence(builder, context, interface, left, target_reg)?;
+                emit_expr_sequence(builder, context, interface, right, RK_TEMP)?;
+                builder.emit(
+                    Instruction::make_abc(OP_IN, target_reg, target_reg, RK_TEMP),
+                    line,
+                );
+            }
+            _ => {
+                emit_expr_sequence(builder, context, interface, left, target_reg)?;
+                emit_expr_sequence(builder, context, interface, right, RK_TEMP)?;
+                let opcode = match op {
+                    BinaryOp::Add => OP_ADD,
+                    BinaryOp::Sub => OP_SUB,
+                    BinaryOp::Mul => OP_MUL,
+                    BinaryOp::Div => OP_DIV,
+                    BinaryOp::Mod => OP_MOD,
+                    BinaryOp::Pow => OP_POW,
+                    BinaryOp::BitAnd => OP_BAND,
+                    BinaryOp::BitOr => OP_BOR,
+                    BinaryOp::BitXor => OP_BXOR,
+                    BinaryOp::Shl => OP_SHL,
+                    BinaryOp::Shr => OP_SHR,
+                    _ => unreachable!(),
+                };
+                builder.emit(
+                    Instruction::make_abc(opcode, target_reg, target_reg, RK_TEMP),
+                    line,
+                );
+            }
+        },
+        ExprKind::Ternary {
+            condition,
+            then_expr,
+            else_expr,
+        } => {
+            emit_expr_sequence(builder, context, interface, condition, target_reg)?;
+            builder.emit(Instruction::make_abc(OP_TEST, target_reg, 0, 0), line);
+            let false_jump = builder.emit(Instruction::make_sj(OP_JMP, 0), line);
+            emit_expr_sequence(builder, context, interface, then_expr, target_reg)?;
+            let end_jump = builder.emit(Instruction::make_sj(OP_JMP, 0), line);
+            let false_start = builder.code.len() as u32;
+            patch_jump(builder, false_jump, false_start);
+            emit_expr_sequence(builder, context, interface, else_expr, target_reg)?;
+            let end = builder.code.len() as u32;
+            patch_jump(builder, end_jump, end);
+        }
+        ExprKind::If(if_expr) => {
+            emit_if_expression(builder, context, interface, if_expr, target_reg)?;
+        }
+        ExprKind::Block(block) => {
+            emit_block_value(builder, context, interface, block, target_reg, line)?;
+        }
+        ExprKind::Field { object, name } => {
+            emit_expr_sequence(builder, context, interface, object, target_reg)?;
+            let key = string_constant(builder, context, name, expr.span)?;
+            builder.emit(
+                Instruction::make_abc(
+                    OP_GETFIELD,
+                    target_reg,
+                    target_reg,
+                    u8::try_from(key).unwrap_or(0),
+                ),
+                line,
+            );
+        }
+        ExprKind::Index { object, index } => {
+            emit_expr_sequence(builder, context, interface, object, target_reg)?;
+            emit_expr_sequence(builder, context, interface, index, RK_TEMP)?;
+            builder.emit(
+                Instruction::make_abc(OP_GETTAB, target_reg, target_reg, RK_TEMP),
+                line,
+            );
+        }
+        ExprKind::InterpString(parts) => {
+            if parts.is_empty() {
+                let value = ConstValue::String(String::new());
+                emit_const_value(builder, context, &value, target_reg, line)?;
+            } else {
+                let count = u8::try_from(parts.len()).unwrap_or(255);
+                for (index, part) in parts.iter().enumerate() {
+                    let register = target_reg.saturating_add(index as u8);
+                    match part {
+                        InterpPart::Literal(bytes) => {
+                            let value =
+                                ConstValue::String(String::from_utf8_lossy(bytes).into_owned());
+                            emit_const_value(builder, context, &value, register, line)?;
+                        }
+                        InterpPart::Expr(inner) => {
+                            emit_expr_sequence(builder, context, interface, inner, register)?;
+                        }
+                    }
+                }
+                if count > 1 {
+                    builder.emit(
+                        Instruction::make_abc(OP_CONCAT_N, target_reg, target_reg, count),
+                        line,
+                    );
+                }
+            }
         }
         ExprKind::Tuple(elements) => {
             for (index, element) in elements.iter().enumerate() {

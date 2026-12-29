@@ -361,9 +361,6 @@ fn main() -> ExitCode {
     if cli.eval_code.is_some() && cli.script.is_some() {
         return usage_error("-e cannot be combined with a script path");
     }
-    if cli.eval_code.is_none() && cli.script.is_none() {
-        return usage_error("no script or -e code provided");
-    }
     let script_args = if cli.script.is_some() {
         args[index..].to_vec()
     } else {
@@ -428,6 +425,12 @@ fn main() -> ExitCode {
         eprintln!("elara: {message}");
         elara::elara_close(state);
         return ExitCode::from(2);
+    }
+    if cli.eval_code.is_none() && cli.script.is_none() {
+        // SAFETY: `state` is live and no other reference is held during the REPL loop.
+        let exit = elara::repl::run(unsafe { &mut *state });
+        elara::elara_close(state);
+        return exit;
     }
 
     let (label, status) = if let Some(code) = cli.eval_code {

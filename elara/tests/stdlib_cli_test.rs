@@ -19,3 +19,8 @@ fn elarac_compiles_source_to_elac_and_elara_executes_it_identically() {
 fn elara_script_execution_reports_root_yield() {
     stdlib_cli_cases::script::elara_script_execution_reports_root_yield();
 }
+
+#[test]
+fn repl_evaluates_expressions_prints_values_handles_continuations_and_errors() {
+    stdlib_cli_cases::repl::repl_evaluates_expressions_prints_values_handles_continuations_and_errors();
+}
