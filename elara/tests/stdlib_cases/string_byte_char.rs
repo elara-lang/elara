@@ -19,6 +19,10 @@ pub fn string_slice_find_byte_char_handle_negative_indexes_and_bounds() {
     let mut pool = InternPool::new(1);
     let abc = intern_value(&mut pool, &mut alloc, &mut all_objects, b"abc");
     let empty = intern_value(&mut pool, &mut alloc, &mut all_objects, b"");
+    let alphabet = intern_value(&mut pool, &mut alloc, &mut all_objects, b"abcdef");
+    let repeated = intern_value(&mut pool, &mut alloc, &mut all_objects, b"abcabc");
+    let bc = intern_value(&mut pool, &mut alloc, &mut all_objects, b"bc");
+    let z = intern_value(&mut pool, &mut alloc, &mut all_objects, b"z");
 
     let mut context = StringContext::new(&mut alloc, &mut all_objects, &mut pool, 0);
     let module = StringModule::new();
@@ -108,6 +112,103 @@ pub fn string_slice_find_byte_char_handle_negative_indexes_and_bounds() {
             module.char(&mut context, &args),
             "string.char expects byte values 0..=255",
         );
+    }
+
+    for (args, expected) in [
+        (
+            vec![alphabet, Value::from_i48(1), Value::from_i48(4)],
+            b"bcd".as_slice(),
+        ),
+        (vec![alphabet, Value::from_i48(0)], b"abcdef"),
+        (vec![alphabet, Value::from_i48(2)], b"cdef"),
+        (vec![alphabet, Value::from_i48(-3)], b"def"),
+        (
+            vec![alphabet, Value::from_i48(1), Value::from_i48(-1)],
+            b"bcde",
+        ),
+        (
+            vec![alphabet, Value::from_i48(-4), Value::from_i48(-1)],
+            b"cde",
+        ),
+        (
+            vec![alphabet, Value::from_i48(-100), Value::from_i48(100)],
+            b"abcdef",
+        ),
+        (vec![alphabet, Value::from_i48(5), Value::from_i48(2)], b""),
+        (vec![alphabet, Value::from_i48(3), Value::from_i48(3)], b""),
+        (
+            vec![alphabet, Value::from_i48(100), Value::from_i48(200)],
+            b"",
+        ),
+        (vec![empty, Value::from_i48(0), Value::from_i48(0)], b""),
+    ] {
+        let sliced = module.slice(&mut context, &args).expect("slice");
+        assert_eq!(string_bytes(sliced), expected, "args={args:?}");
+    }
+    assert_error(
+        module.slice(&mut context, &[Value::from_i48(1), Value::from_i48(0)]),
+        "string.slice expects a string",
+    );
+    assert_error(
+        module.slice(
+            &mut context,
+            &[alphabet, Value::from_f64(0.0), Value::from_i48(1)],
+        ),
+        "string.slice expects an int",
+    );
+    assert_error(
+        module.slice(&mut context, &[alphabet, Value::from_i48(0), Value::NIL]),
+        "string.slice expects an int",
+    );
+    for args in [
+        vec![alphabet],
+        vec![
+            alphabet,
+            Value::from_i48(0),
+            Value::from_i48(1),
+            Value::from_i48(2),
+        ],
+    ] {
+        assert_error(
+            module.slice(&mut context, &args),
+            "string.slice expects 2 or 3 arguments",
+        );
+    }
+
+    for (args, expected) in [
+        (vec![repeated, bc], Some(1_i64)),
+        (vec![repeated, bc, Value::from_i48(2)], Some(4)),
+        (vec![repeated, bc, Value::from_i48(-4)], Some(4)),
+        (vec![repeated, abc, Value::from_i48(1)], Some(3)),
+        (vec![repeated, z], None),
+        (vec![repeated, empty, Value::from_i48(3)], Some(3)),
+        (vec![repeated, empty, Value::from_i48(100)], Some(6)),
+        (vec![repeated, empty, Value::from_i48(-100)], Some(0)),
+        (vec![repeated, empty, Value::from_i48(-1)], Some(5)),
+        (vec![empty, empty], Some(0)),
+        (vec![empty, abc], None),
+    ] {
+        let found = module.find(&args).expect("find");
+        let actual = if found.is_nil() { None } else { found.to_i64() };
+        assert_eq!(actual, expected, "args={args:?}");
+    }
+    assert_error(
+        module.find(&[Value::from_i48(1), abc]),
+        "string.find expects a string",
+    );
+    assert_error(
+        module.find(&[repeated, Value::NIL]),
+        "string.find expects a string",
+    );
+    assert_error(
+        module.find(&[repeated, abc, Value::from_f64(0.0)]),
+        "string.find expects an int",
+    );
+    for args in [
+        vec![repeated],
+        vec![repeated, abc, Value::from_i48(0), Value::from_i48(1)],
+    ] {
+        assert_error(module.find(&args), "string.find expects 2 or 3 arguments");
     }
 
     cleanup_objects(&mut alloc, all_objects, &mut pool);

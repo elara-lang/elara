@@ -36,3 +36,8 @@ fn string_slice_find_byte_char_handle_negative_indexes_and_bounds() {
     stdlib_cases::string_byte_char::string_slice_find_byte_char_handle_negative_indexes_and_bounds(
     );
 }
+
+#[test]
+fn string_replace_split_rep_trim_case_and_prefix_suffix_follow_defined_edges() {
+    stdlib_cases::string_split_rep::string_replace_split_rep_trim_case_and_prefix_suffix_follow_defined_edges();
+}
