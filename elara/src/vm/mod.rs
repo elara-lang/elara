@@ -10,7 +10,7 @@ pub use error::{
 pub use fiber::{
     CallFrame, ELARA_INITIAL_FRAME_CAPACITY, ELARA_MAX_CALL_DEPTH, ELARA_MAX_STACK_SLOTS,
     ELARA_MIN_STACK_SLOTS, FiberContext, FiberError, FiberInvoker, FiberResume, FiberRuntime,
-    FiberStatus, ObjFiber,
+    FiberStatus, FiberStep, FiberStepInvoker, ObjFiber,
 };
 pub use intrinsics::ErrorIntrinsics;
 pub use upvalue::ObjUpvalue;

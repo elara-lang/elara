@@ -4,7 +4,9 @@ use core::fmt;
 use core::mem::size_of;
 use core::ptr::NonNull;
 
-pub use runtime::{FiberContext, FiberInvoker, FiberResume, FiberRuntime};
+pub use runtime::{
+    FiberContext, FiberInvoker, FiberResume, FiberRuntime, FiberStep, FiberStepInvoker,
+};
 
 use crate::gc::GcAllocator;
 use crate::status::ElaraStatus;
