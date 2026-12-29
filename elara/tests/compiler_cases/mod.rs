@@ -1,3 +1,4 @@
+pub mod aggregates;
 pub mod alternatives;
 pub mod binding_patterns;
 pub mod bindings;

@@ -10,6 +10,7 @@ use crate::types::static_type::{StaticType, resolve_annotation};
 mod callable;
 mod closure;
 mod codegen;
+mod codegen_expr;
 mod defer;
 mod destructure;
 mod error;
@@ -44,6 +45,9 @@ pub use callable::{
 };
 pub use closure::{CellId, CellStore, ClosureCapture, ClosureError, ClosureValue};
 pub use codegen::{emit_control_flow_function, emit_control_flow_module};
+pub use codegen_expr::{
+    emit_call_sequence, emit_expr_sequence, emit_function_sequences, emit_pcall_sequence,
+};
 pub use defer::{DeferEntry, DeferFailure, DeferInvoker, DeferRuntime, DeferStack};
 pub use destructure::{
     MatchAllocator, PatternBindError, bind_declaration, bind_destructuring,
@@ -78,11 +82,7 @@ pub use matcher::{
     MatchArm, MatchRuntimeError, MatchSuccess, evaluate_match, evaluate_match_with_allocator,
 };
 pub use methods::{ARRAY_METHODS, MethodError, ResolvedMethod, resolve_method};
-pub use opcode::{
-    ELARA_SBX_BIAS, ELARA_SJ_BIAS, Instruction, NO_JUMP, OP_CLOSE, OP_COALESCE, OP_EQ, OP_EQI,
-    OP_FORIN, OP_FORLOOP, OP_FORPREP, OP_JMP, OP_LE, OP_LEI, OP_LOADBOOL, OP_LOADI, OP_LOADNIL,
-    OP_LT, OP_LTI, OP_MOVE, OP_NOP, OP_RETURN, OP_TEST, OP_TESTSET,
-};
+pub use opcode::*;
 pub use pattern_validate::validate_pattern;
 pub use pcall::{PcallContext, PcallInvoker, protected_call};
 pub use place::{PlaceError, check_array_write_index, check_table_write_target};

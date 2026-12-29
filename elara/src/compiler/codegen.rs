@@ -4,7 +4,7 @@ use crate::ast::Span;
 
 use super::opcode::{
     Instruction, OP_CLOSE, OP_FORIN, OP_FORLOOP, OP_FORPREP, OP_JMP, OP_LOADBOOL, OP_LOADI,
-    OP_LOADNIL, OP_MOVE, OP_NOP, OP_RETURN, OP_TEST,
+    OP_LOADNIL, OP_MOVE, OP_NOP, OP_RETURN, OP_TAILCALL, OP_TEST,
 };
 use super::proto::{
     ObjProto, PROTO_FLAG_METHOD, PROTO_FLAG_MODULE, ProtoBuilder, ProtoContext, UpvalDesc,
@@ -127,6 +127,17 @@ fn emit_control_flow(
                 return_stmt.span.line,
             );
         }
+        if return_stmt.tail_call
+            && let Some(expr) = return_stmt.value.as_ref()
+            && matches!(expr.kind, CompiledExprKind::Call)
+        {
+            emit_expr_load(builder, expr, TEMP_REGISTER);
+            builder.emit(
+                Instruction::make_abc(OP_TAILCALL, TEMP_REGISTER, 1, 0),
+                return_stmt.span.line,
+            );
+            continue;
+        }
         let (register, has_value) = match &return_stmt.value {
             Some(expr) => {
                 let target = match &expr.kind {
@@ -185,7 +196,7 @@ fn emit_block_value(builder: &mut ProtoBuilder, value: &CompiledBlockValue, regi
     }
 }
 
-fn emit_expr_load(builder: &mut ProtoBuilder, expr: &CompiledExpr, register: u8) {
+pub(super) fn emit_expr_load(builder: &mut ProtoBuilder, expr: &CompiledExpr, register: u8) {
     let line = expr.span.line;
     match &expr.kind {
         CompiledExprKind::Literal(value) | CompiledExprKind::Const(value) => {
@@ -205,7 +216,12 @@ fn emit_expr_load(builder: &mut ProtoBuilder, expr: &CompiledExpr, register: u8)
     }
 }
 
-fn emit_const_load(builder: &mut ProtoBuilder, value: &ConstValue, register: u8, line: u32) {
+pub(super) fn emit_const_load(
+    builder: &mut ProtoBuilder,
+    value: &ConstValue,
+    register: u8,
+    line: u32,
+) {
     match value {
         ConstValue::Nil => {
             builder.emit(Instruction::make_abc(OP_LOADNIL, register, 1, 0), line);
