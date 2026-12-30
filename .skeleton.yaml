@@ -1,5 +1,5 @@
 install: true
-deb: true
+deb: false
 install_system: true
 windows: false
 ins: false

@@ -2,19 +2,24 @@
 set -euo pipefail
 
 PREFIX="${PREFIX:-$HOME/.local}"
-DEST="${PREFIX%/}/bin"
+PREFIX="${PREFIX%/}"
 
-remove_binary() {
-    local target="$DEST/$1"
+remove_path() {
+    local target="$1"
     if [ ! -e "$target" ]; then
         return 0
     fi
-    if [ -w "$DEST" ] || [ -w "$target" ]; then
+    local dest_dir
+    dest_dir="$(dirname "$target")"
+    if [ -w "$dest_dir" ] || [ -w "$target" ]; then
         rm -f "$target"
     else
         sudo rm -f "$target"
     fi
 }
 
-remove_binary elara
-remove_binary elarac
+remove_path "$PREFIX/bin/elara"
+remove_path "$PREFIX/bin/elarac"
+remove_path "$PREFIX/lib/libelara.a"
+remove_path "$PREFIX/lib/libelara.so"
+remove_path "$PREFIX/include/elara.h"

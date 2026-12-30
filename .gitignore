@@ -19,7 +19,6 @@ credentials.json
 
 # Directories
 target/
-dist/
 
 # Files
 *.rs.bk

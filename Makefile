@@ -2,7 +2,7 @@ MAKEFLAGS += --no-print-directory
 
 .DEFAULT_GOAL := help
 
-.PHONY: build build-linux check clean deb fmt help install install-system lint quality run setup test uninstall uninstall-system
+.PHONY: build build-linux check clean fmt help install install-system lint quality run setup test uninstall uninstall-system
 
 help: ## Show available targets
 	@$(MAKE) -C elara help
@@ -34,20 +34,17 @@ fmt: ## Format with rustfmt
 quality: ## fmt + clippy + test
 	@$(MAKE) -C elara quality
 
-install: ## Install to ~/.local/bin (requires prior make build-linux)
+install: ## Install toolchain to ~/.local (requires prior make build-linux)
 	@$(MAKE) -C elara install
 
-uninstall: ## Remove from ~/.local/bin (sudo only if needed)
+uninstall: ## Remove from ~/.local (sudo only if needed)
 	@$(MAKE) -C elara uninstall
 
-install-system: ## Install to /usr/local/bin (requires prior make build-linux)
+install-system: ## Install toolchain to /usr/local (requires prior make build-linux)
 	@$(MAKE) -C elara install-system
 
-uninstall-system: ## Remove from /usr/local/bin
+uninstall-system: ## Remove from /usr/local
 	@$(MAKE) -C elara uninstall-system
 
-deb: ## Build a .deb into dist/ (requires prior make build-linux)
-	@$(MAKE) -C elara deb
-
-clean: ## Remove target/ and dist/
+clean: ## Remove target/
 	@$(MAKE) -C elara clean

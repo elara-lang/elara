@@ -118,12 +118,11 @@ Bibliotecas nativas são objetos compartilhados que exportam `elara_open_lib`. O
 elara/                  source package (library, elara, elarac)
 demos/                  runnable language, C host, and native examples
 docs/                   architecture, language, and C API guides
-.make/                  build, test, packaging, and install scripts
+.make/                  build, test, and install scripts
 target/debug/           debug artifacts
 target/release/         release artifacts and libraries
-dist/                   generated Debian packages
 .cargo/config.toml      shared Cargo target directory
 Makefile                root orchestrator delegating to elara/Makefile
 ```
 
-O `Makefile` raiz delega para `elara/Makefile`; scripts em `.make/` implementam builds de debug e release, checagens de qualidade, instalação, desinstalação e empacotamento com `.make/deb.sh`.
+O `Makefile` raiz delega para `elara/Makefile`; scripts em `.make/` implementam builds de debug e release, checagens de qualidade, instalação e desinstalação.

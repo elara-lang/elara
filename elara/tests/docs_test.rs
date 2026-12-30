@@ -280,14 +280,18 @@ fn readme_lists_only_enabled_make_targets_and_current_paths() {
         "uninstall",
         "install-system",
         "uninstall-system",
-        "deb",
     ] {
         assert!(
             readme.contains(&format!("make {target}")),
             "README missing target {target}"
         );
     }
-    for disabled in ["make install-libs", "make package", "make build-windows"] {
+    for disabled in [
+        "make install-libs",
+        "make package",
+        "make build-windows",
+        "make deb",
+    ] {
         assert!(
             !readme.contains(disabled),
             "README lists disabled target {disabled}"
@@ -305,7 +309,6 @@ fn readme_lists_only_enabled_make_targets_and_current_paths() {
         "docs/",
         ".make/",
         "target/",
-        "dist/",
         ".cargo/config.toml",
     ] {
         assert!(readme.contains(path), "README missing path {path}");
