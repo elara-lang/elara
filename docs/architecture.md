@@ -118,12 +118,11 @@ Native libraries are shared objects exporting `elara_open_lib`. The host loads t
 elara/                  source package (library, elara, elarac)
 demos/                  runnable language, C host, and native examples
 docs/                   architecture, language, and C API guides
-.make/                  build, test, packaging, and install scripts
+.make/                  build, test, and install scripts
 target/debug/           debug artifacts
 target/release/         release artifacts and libraries
-dist/                   generated Debian packages
 .cargo/config.toml      shared Cargo target directory
 Makefile                root orchestrator delegating to elara/Makefile
 ```
 
-The root `Makefile` delegates to `elara/Makefile`; component scripts under `.make/` implement debug builds, release builds, quality checks, installation, uninstallation, and `.make/deb.sh` packaging.
+The root `Makefile` delegates to `elara/Makefile`; component scripts under `.make/` implement debug builds, release builds, quality checks, installation, and uninstallation.

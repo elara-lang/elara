@@ -34,16 +34,13 @@ cd elara
 make build-linux
 ```
 
-Install the binaries to a user-local prefix (default `~/.local/bin`, override with `PREFIX`) or to `/usr/local/bin` for system-wide use. Debian packages are generated under `dist/` for manual installation with `dpkg`:
+Install the toolchain to a user-local prefix (default `~/.local`, override with `PREFIX`) or to `/usr/local` for system-wide use. Both targets copy `elara`, `elarac`, `libelara.a`, `libelara.so`, and `elara.h`:
 
 ```bash
 make install
 make uninstall
 make install-system
 make uninstall-system
-make deb
-sudo dpkg -i dist/elara_*.deb
-sudo dpkg -r elara
 ```
 
 ## Quick Start
@@ -125,10 +122,9 @@ Capabilities and resource limits can be set through CLI flags or the host C API.
 elara/                  source library, elara, elarac, tests, and C header
 demos/                  language, C host, and native library demos
 docs/                   architecture, language, and C FFI guides
-.make/                  build, test, packaging, and install scripts
+.make/                  build, test, and install scripts
 target/debug/           debug binaries and libraries
 target/release/         release binaries and libraries
-dist/                   generated Debian packages
 .cargo/config.toml      shared Cargo target directory
 Makefile                root orchestrator delegating to elara/Makefile
 ```
@@ -144,7 +140,6 @@ make install
 make uninstall
 make install-system
 make uninstall-system
-make deb
 ```
 
 ## License
