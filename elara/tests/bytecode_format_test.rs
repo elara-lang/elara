@@ -16,10 +16,9 @@ use elara::compiler::{
 use elara::gc::GcAllocator;
 use elara::stdlib::{GcContext, GcModule};
 use elara::types::{
-    EnumTypeDecl, FieldInfo, ObjTypeInfo, StructTypeDecl, TypeDeclInfo, TypeDeclKind, TypeTag,
-    VariantInfo,
+    EnumTypeDecl, FieldInfo, ObjTypeInfo, StructTypeDecl, TypeDeclInfo, TypeDeclKind, VariantInfo,
 };
-use elara::value::{GcHeader, InternPool, ObjString, ObjType, Value};
+use elara::value::{GcHeader, InternPool, ObjString, ObjStructType, ObjType, Value};
 use elara::vm::{ObjClosure, load_bytecode};
 
 #[test]
@@ -356,11 +355,8 @@ fn bytecode_round_trips_types_interfaces_protos_constants_upvalues_and_line_tabl
             b"hello"
         );
         let type_value = *loaded.constants.add(6);
-        assert_eq!(type_value.obj_type(), Some(ObjType::TypeInfo));
-        let type_info = &*type_value.as_obj().cast::<ObjTypeInfo>();
-        assert_eq!(type_info.tag, TypeTag::Struct);
-        assert!(!type_info.struct_type.is_null());
-        let descriptor = &*type_info.struct_type;
+        assert_eq!(type_value.obj_type(), Some(ObjType::StructType));
+        let descriptor = &*type_value.as_obj().cast::<ObjStructType>();
         assert_eq!((*descriptor.name).as_bytes(), b"Point");
         assert_eq!(descriptor.field_count, 1);
         let field = &*descriptor.fields;
@@ -402,8 +398,8 @@ fn bytecode_round_trips_types_interfaces_protos_constants_upvalues_and_line_tabl
         let type_pointer = unsafe {
             let loaded = &*root_proto;
             let type_value = *loaded.constants.add(6);
-            let type_info = &*type_value.as_obj().cast::<ObjTypeInfo>();
-            let field = &*(*type_info.struct_type).fields;
+            let descriptor = &*type_value.as_obj().cast::<ObjStructType>();
+            let field = &*descriptor.fields;
             (field.ty as *mut u8)
                 .sub(core::mem::offset_of!(ObjTypeInfo, tag))
                 .cast::<GcHeader>()

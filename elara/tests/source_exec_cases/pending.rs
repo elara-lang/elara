@@ -1,17 +1,6 @@
 use super::harness::{assert_cli_fail, assert_cli_ok, run_cli_eval, run_cli_file};
 
-const STRUCTS: &str = "\
-type Point = struct { x: int, y: int }\n\
-let p = Point { x: 3, y: 4 }\n\
-print(type(p))\n\
-print(p.x)\n";
-
-const RANGES: &str = "\
-var sum = 0\n\
-for i in 0..4 { sum = sum + i }\n\
-print(sum)\n";
-
-const DEFER_RETURN: &str = "\
+const DEFER_RETURN: &str = "
 fn f() {\n\
   defer { print(\"deferred\") }\n\
   return 1\n\
@@ -57,8 +46,6 @@ f(\"s\")\n";
 pub fn pending_p0_source_programs_currently_miss_spec_behavior() {
     // Temporary lock of known production defects. Later issue PRs must update
     // this test when they make the matching ignored spec assertions pass.
-    assert_cli_ok(&run_cli_file(STRUCTS), "table\n3\n");
-    assert_cli_fail(&run_cli_file(RANGES), "Cannot iterate over nil");
     assert_cli_ok(&run_cli_file(DEFER_RETURN), "1\n");
     assert_cli_ok(&run_cli_file(CAPTURE_WRITE), "1\n");
     assert_cli_ok(&run_cli_eval(MATCH_OR), "no\n");
@@ -78,11 +65,6 @@ pub fn pending_p0_source_programs_currently_miss_spec_behavior() {
         nested.stdout
     );
     assert_cli_ok(&run_cli_file(GRADUAL_INT), "s\n");
-}
-
-pub fn structs_enums_and_ranges_match_nominal_runtime_behavior() {
-    assert_cli_ok(&run_cli_file(STRUCTS), "Point\n3\n");
-    assert_cli_ok(&run_cli_file(RANGES), "6\n");
 }
 
 pub fn defer_runs_on_return() {

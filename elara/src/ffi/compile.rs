@@ -3,8 +3,9 @@ use core::slice;
 use std::ffi::CString;
 
 use crate::compiler::bytecode::{
-    BytecodeConstant, BytecodeExportKind, BytecodeLineRun, BytecodeProto, BytecodeUpvalue,
-    encode_container, encode_module_payload, encode_module_tables,
+    BytecodeConstant, BytecodeExportKind, BytecodeLineRun, BytecodeProto, BytecodeType,
+    BytecodeTypeTable, BytecodeUpvalue, encode_container, encode_module_payload,
+    encode_module_tables,
 };
 use crate::compiler::{
     CompileError, CompiledModule, LoadFrame, LoadedModule, ModuleInterface, ModuleLoader,
@@ -15,7 +16,7 @@ use crate::compiler::{
 use crate::ffi::state::ElaraState;
 use crate::library::{ModuleCandidateKind, candidate_paths};
 use crate::status::ElaraStatus;
-use crate::value::{GcHeader, ObjString, ObjType, Value};
+use crate::value::{GcHeader, ObjEnumType, ObjString, ObjStructType, ObjType, Value};
 use crate::vm::{ObjClosure, verify_and_decode};
 
 struct FfiCompileLoader {
@@ -262,7 +263,7 @@ fn encode_compiled_module_raw(
 ) -> Result<Vec<u8>, CompileError> {
     let (types, interface) = encode_module_tables(&compiled.interface).map_err(bytecode_error)?;
     // SAFETY: `proto` is a live prototype built for `compiled`.
-    let bytecode_proto = unsafe { proto_to_bytecode(proto)? };
+    let bytecode_proto = unsafe { proto_to_bytecode(proto, &types)? };
     let payload = encode_module_payload(&types, &interface, &bytecode_proto, strip_debug_info)
         .map_err(bytecode_error)?;
     let flags = if strip_debug_info {
@@ -273,7 +274,10 @@ fn encode_compiled_module_raw(
     Ok(encode_container(&payload, flags))
 }
 
-unsafe fn proto_to_bytecode(proto: *mut ObjProto) -> Result<BytecodeProto, CompileError> {
+unsafe fn proto_to_bytecode(
+    proto: *mut ObjProto,
+    types: &BytecodeTypeTable,
+) -> Result<BytecodeProto, CompileError> {
     // SAFETY: Callers pass a live ObjProto pointer.
     let proto = unsafe { &*proto };
     let code = if proto.code.is_null() || proto.code_count == 0 {
@@ -290,7 +294,7 @@ unsafe fn proto_to_bytecode(proto: *mut ObjProto) -> Result<BytecodeProto, Compi
         for index in 0..proto.const_count as usize {
             // SAFETY: `index < const_count` and constants owns that many values.
             let value = unsafe { *proto.constants.add(index) };
-            constants.push(proto_constant(value)?);
+            constants.push(proto_constant(value, types)?);
         }
     }
     let mut upvalues = Vec::with_capacity(proto.upvalue_count as usize);
@@ -323,7 +327,7 @@ unsafe fn proto_to_bytecode(proto: *mut ObjProto) -> Result<BytecodeProto, Compi
             // SAFETY: `index < proto_count` and protos owns that many pointers.
             let child = unsafe { *proto.protos.add(index) };
             // SAFETY: Child prototypes are live ObjProto objects.
-            children.push(unsafe { proto_to_bytecode(child)? });
+            children.push(unsafe { proto_to_bytecode(child, types)? });
         }
     }
     Ok(BytecodeProto {
@@ -350,7 +354,10 @@ fn proto_string(pointer: *mut ObjString) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
-fn proto_constant(value: Value) -> Result<BytecodeConstant, CompileError> {
+fn proto_constant(
+    value: Value,
+    types: &BytecodeTypeTable,
+) -> Result<BytecodeConstant, CompileError> {
     if value.is_nil() {
         return Ok(BytecodeConstant::Nil);
     }
@@ -368,10 +375,39 @@ fn proto_constant(value: Value) -> Result<BytecodeConstant, CompileError> {
             value.as_obj().cast::<ObjString>(),
         )));
     }
+    if value.is_obj_type(ObjType::StructType) {
+        let name = proto_string(unsafe { (*value.as_obj().cast::<ObjStructType>()).name });
+        return type_constant_index(types, &name);
+    }
+    if value.is_obj_type(ObjType::EnumType) {
+        let name = proto_string(unsafe { (*value.as_obj().cast::<ObjEnumType>()).name });
+        return type_constant_index(types, &name);
+    }
     Err(loader_error(
         ElaraStatus::ErrSyntax,
         "Unsupported constant in compiled prototype",
     ))
+}
+
+fn type_constant_index(
+    types: &BytecodeTypeTable,
+    name: &str,
+) -> Result<BytecodeConstant, CompileError> {
+    let Some(index) = types.types.iter().position(|ty| match ty {
+        BytecodeType::Struct {
+            name: type_name, ..
+        }
+        | BytecodeType::Enum {
+            name: type_name, ..
+        } => type_name == name,
+        _ => false,
+    }) else {
+        return Err(loader_error(
+            ElaraStatus::ErrSyntax,
+            format!("Type constant '{name}' is missing from the module type table"),
+        ));
+    };
+    Ok(BytecodeConstant::Type(index as u32))
 }
 
 pub(crate) fn closure_from_proto(

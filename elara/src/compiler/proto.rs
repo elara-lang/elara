@@ -85,6 +85,7 @@ pub struct ProtoContext<'a> {
     pub all_objects: &'a mut *mut GcHeader,
     pub pool: &'a mut InternPool,
     pub gc_color: u8,
+    pub type_descriptors: BTreeMap<String, Value>,
 }
 
 impl<'a> ProtoContext<'a> {
@@ -99,6 +100,7 @@ impl<'a> ProtoContext<'a> {
             all_objects,
             pool,
             gc_color,
+            type_descriptors: BTreeMap::new(),
         }
     }
 }
