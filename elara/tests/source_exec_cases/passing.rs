@@ -3,6 +3,27 @@ use super::harness::{
     run_cli_file,
 };
 
+const STRUCTS_ENUMS_RANGES: &str = "\
+type Point = struct { x: int, y: int }\n\
+fn Point:norm() -> int { return self.x * self.x + self.y * self.y }\n\
+let p = Point { x: 3, y: 4 }\n\
+print(type(p))\n\
+print(p.x)\n\
+print(p:norm())\n\
+print(Point { x: 1, y: 2 } == Point { x: 1, y: 2 })\n\
+\n\
+type Shape = enum { Circle(radius: int), Empty }\n\
+let s = Shape.Circle(7)\n\
+print(type(s))\n\
+print(match s { Shape.Circle(radius) => radius, Shape.Empty => 0 })\n\
+\n\
+var sum = 0\n\
+for i in 0..4 { sum = sum + i }\n\
+print(sum)\n\
+var stepped = 0\n\
+for i in 0..10:2 { stepped = stepped + i }\n\
+print(stepped)\n";
+
 pub fn cli_eval_and_file_print_arithmetic_and_interpolation() {
     assert_cli_ok(&run_cli_eval("print(1 + 2)\n"), "3\n");
     assert_cli_ok(
@@ -46,6 +67,12 @@ pub fn cli_reports_compile_and_type_errors_with_nonzero_exit() {
         &run_cli_eval("let x: int = \"no\"\nprint(x)\n"),
         "Type mismatch: expected int, got string",
     );
+}
+
+pub fn structs_enums_and_ranges_match_nominal_runtime_behavior() {
+    let expected = "Point\n3\n25\ntrue\nShape\n7\n6\n20\n";
+    assert_cli_ok(&run_cli_file(STRUCTS_ENUMS_RANGES), expected);
+    assert_cli_ok(&run_cli_aot(STRUCTS_ENUMS_RANGES), expected);
 }
 
 pub fn elara_eval_runs_source_and_aot_and_reports_errors() {

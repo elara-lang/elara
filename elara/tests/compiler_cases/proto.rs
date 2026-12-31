@@ -8,7 +8,10 @@ use elara::compiler::{
 };
 use elara::gc::GcAllocator;
 use elara::status::ElaraStatus;
-use elara::value::{GcHeader, InternPool, ObjBoxedI64, ObjString, ObjType, Value};
+use elara::value::{
+    FieldDesc, GcHeader, InternPool, ObjBoxedI64, ObjEnumType, ObjString, ObjStructType, ObjType,
+    Value, VariantDesc,
+};
 
 fn string_bytes(pointer: *mut ObjString) -> Vec<u8> {
     assert!(!pointer.is_null());
@@ -75,6 +78,35 @@ pub(super) fn cleanup_proto_objects(
                 }
                 ObjType::BoxedI64 => {
                     alloc.free_bytes(current.cast::<u8>(), size_of::<ObjBoxedI64>());
+                }
+                ObjType::StructType => {
+                    let descriptor = current.cast::<ObjStructType>();
+                    if !(*descriptor).fields.is_null() {
+                        alloc.free_bytes(
+                            (*descriptor).fields.cast::<u8>(),
+                            (*descriptor).field_count as usize * size_of::<FieldDesc>(),
+                        );
+                    }
+                    alloc.free_bytes(current.cast::<u8>(), size_of::<ObjStructType>());
+                }
+                ObjType::EnumType => {
+                    let descriptor = current.cast::<ObjEnumType>();
+                    if !(*descriptor).variants.is_null() {
+                        for index in 0..(*descriptor).variant_count as usize {
+                            let variant = (*descriptor).variants.add(index);
+                            if !(*variant).fields.is_null() {
+                                alloc.free_bytes(
+                                    (*variant).fields.cast::<u8>(),
+                                    (*variant).field_count as usize * size_of::<FieldDesc>(),
+                                );
+                            }
+                        }
+                        alloc.free_bytes(
+                            (*descriptor).variants.cast::<u8>(),
+                            (*descriptor).variant_count as usize * size_of::<VariantDesc>(),
+                        );
+                    }
+                    alloc.free_bytes(current.cast::<u8>(), size_of::<ObjEnumType>());
                 }
                 _ => {}
             }

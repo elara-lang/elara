@@ -333,9 +333,26 @@ impl Loader<'_> {
             BytecodeConstant::Float(value) => Ok(Value::from_f64(*value)),
             BytecodeConstant::String(value) => self.intern_value(value.as_bytes()),
             BytecodeConstant::Type(index) => {
+                let index = *index as usize;
+                if let Some(pointer) = self.struct_types.get(index).copied()
+                    && !pointer.is_null()
+                {
+                    return Ok(Value::from_obj(
+                        NonNull::new(pointer.cast::<GcHeader>()).expect("non-null"),
+                        ObjType::StructType,
+                    ));
+                }
+                if let Some(pointer) = self.enum_types.get(index).copied()
+                    && !pointer.is_null()
+                {
+                    return Ok(Value::from_obj(
+                        NonNull::new(pointer.cast::<GcHeader>()).expect("non-null"),
+                        ObjType::EnumType,
+                    ));
+                }
                 let pointer = *self
                     .type_infos
-                    .get(*index as usize)
+                    .get(index)
                     .ok_or_else(LoadError::invalid_type)?;
                 Ok(Value::from_obj(
                     NonNull::new(pointer.cast::<GcHeader>()).expect("non-null"),

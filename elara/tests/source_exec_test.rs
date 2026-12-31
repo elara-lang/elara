@@ -32,9 +32,8 @@ fn pending_p0_source_programs_currently_miss_spec_behavior() {
 }
 
 #[test]
-#[ignore = "issue #2: production codegen for structs, enums, and ranges"]
 fn structs_enums_and_ranges_match_nominal_runtime_behavior() {
-    source_exec_cases::pending::structs_enums_and_ranges_match_nominal_runtime_behavior();
+    source_exec_cases::passing::structs_enums_and_ranges_match_nominal_runtime_behavior();
 }
 
 #[test]

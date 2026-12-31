@@ -1,3 +1,4 @@
+use core::ptr::null_mut;
 use std::collections::BTreeMap;
 
 use crate::ast::{
@@ -7,14 +8,20 @@ use crate::ast::{
 };
 use crate::compiler::opcode::{
     Instruction, OP_ADD, OP_ARRAYSPREAD, OP_BAND, OP_BNOT, OP_BOR, OP_BXOR, OP_CALL, OP_CLOSE,
-    OP_CLOSURE, OP_COALESCE, OP_CONCAT_N, OP_DIV, OP_EQ, OP_FORIN, OP_GETFIELD, OP_GETI, OP_GETTAB,
-    OP_GETUPVAL, OP_IMPORT, OP_IN, OP_JMP, OP_LE, OP_LEN, OP_LOADBOOL, OP_LOADI, OP_LOADNIL, OP_LT,
-    OP_LTI, OP_MOD, OP_MOVE, OP_MUL, OP_NEWARRAY, OP_NEWTABLE, OP_NEWTUPLE, OP_NOT, OP_PCALL,
-    OP_POW, OP_RETURN, OP_SELF, OP_SETFIELD, OP_SETLIST, OP_SETTAB, OP_SHL, OP_SHR, OP_SUB,
-    OP_TAILCALL, OP_TEST, OP_UNM, OP_YIELD,
+    OP_CLOSURE, OP_COALESCE, OP_CONCAT_N, OP_DIV, OP_EQ, OP_EQI, OP_FORIN, OP_FORLOOP, OP_FORPREP,
+    OP_GETFIELD, OP_GETI, OP_GETTAB, OP_GETTAG, OP_GETUPVAL, OP_IMPORT, OP_IN, OP_JMP, OP_LE,
+    OP_LEN, OP_LOADBOOL, OP_LOADI, OP_LOADK, OP_LOADNIL, OP_LT, OP_LTI, OP_MOD, OP_MOVE, OP_MUL,
+    OP_NEWARRAY, OP_NEWENUM, OP_NEWSTRUCT, OP_NEWTABLE, OP_NEWTUPLE, OP_NOT, OP_PCALL, OP_POW,
+    OP_RETURN, OP_SELF, OP_SETFIELD, OP_SETLIST, OP_SETTAB, OP_SHL, OP_SHR, OP_SUB, OP_TAILCALL,
+    OP_TEST, OP_UNM, OP_YIELD,
 };
 use crate::compiler::proto::{ObjProto, PROTO_FLAG_METHOD, ProtoBuilder, ProtoContext, UpvalDesc};
 use crate::compiler::{CompileError, CompiledModule, ConstValue, ModuleInterface};
+use crate::status::ElaraStatus;
+use crate::types::decl::TypeDeclKind;
+use crate::value::{
+    FieldDesc, GcHeader, ObjEnumType, ObjString, ObjStructType, ObjType, Value, VariantDesc,
+};
 
 use super::codegen_expr::emit_const_value;
 use super::folding::fold_constant_expr;
@@ -39,6 +46,7 @@ struct Scope {
 
 struct LoopContext {
     continue_target: Option<u32>,
+    continue_patches: Vec<u32>,
     break_patches: Vec<u32>,
     break_target: Option<u32>,
 }
@@ -214,6 +222,110 @@ impl<'b, 'c, 'd> Emitter<'b, 'c, 'd> {
     fn string_constant(&mut self, text: &str, span: Span) -> Result<u16, CompileError> {
         self.builder
             .add_constant_value(self.context, ConstValue::String(text.to_string()), span)
+    }
+
+    fn type_constant(&mut self, name: &str, span: Span) -> Result<u16, CompileError> {
+        let value = ensure_type_descriptor(self.context, self.interface, name, span)?;
+        self.builder.add_constant(value, span)
+    }
+
+    fn enum_variant_index(&self, type_name: &str, variant: &str) -> Option<u8> {
+        self.interface
+            .types
+            .get(type_name)
+            .and_then(|declaration| match &declaration.kind {
+                TypeDeclKind::Enum(enum_decl) => enum_decl
+                    .variants
+                    .iter()
+                    .position(|candidate| candidate.name == variant)
+                    .and_then(|index| u8::try_from(index).ok()),
+                _ => None,
+            })
+    }
+
+    fn enum_variant_fields(&self, type_name: &str, variant: &str) -> Vec<String> {
+        self.interface
+            .types
+            .get(type_name)
+            .and_then(|declaration| match &declaration.kind {
+                TypeDeclKind::Enum(enum_decl) => enum_decl
+                    .variants
+                    .iter()
+                    .find(|candidate| candidate.name == variant)
+                    .map(|candidate| {
+                        candidate
+                            .fields
+                            .iter()
+                            .map(|field| field.name.clone())
+                            .collect()
+                    }),
+                _ => None,
+            })
+            .unwrap_or_default()
+    }
+
+    fn register_declared_type_methods(&mut self) -> Result<(), CompileError> {
+        let mut type_names = Vec::new();
+        if let Some(module) = self.compiled.module_ast.as_ref() {
+            for statement in &module.statements {
+                let method_type = match &statement.kind {
+                    StmtKind::Fn(decl) => decl.method_type.clone(),
+                    StmtKind::Export(export) => match &export.item {
+                        crate::ast::ExportItem::Fn(decl) => decl.method_type.clone(),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                if let Some(name) = method_type
+                    && !type_names.contains(&name)
+                {
+                    type_names.push(name);
+                }
+            }
+        }
+        let span = Span {
+            start: 0,
+            end: 0,
+            line: 1,
+            column: 1,
+        };
+        for type_name in type_names {
+            let saved = self.next_reg;
+            let type_reg = self.fresh_reg(span)?;
+            let type_key = self.type_constant(&type_name, span)?;
+            self.builder.emit(
+                Instruction::make_abx(OP_LOADK, type_reg, type_key),
+                span.line,
+            );
+            self.emit_type_methods(type_reg, &type_name, span)?;
+            self.next_reg = saved;
+        }
+        Ok(())
+    }
+
+    fn register_module_type_constants(&mut self) -> Result<(), CompileError> {
+        let span = Span {
+            start: 0,
+            end: 0,
+            line: 1,
+            column: 1,
+        };
+        let names: Vec<String> = self
+            .interface
+            .types
+            .iter()
+            .filter(|(_, declaration)| {
+                matches!(
+                    declaration.kind,
+                    TypeDeclKind::Struct(_) | TypeDeclKind::Enum(_)
+                )
+            })
+            .map(|(name, _)| name.clone())
+            .collect();
+        for name in names {
+            let _ = self.type_constant(&name, span)?;
+        }
+        Ok(())
     }
 
     fn load_prelude_field(
@@ -523,48 +635,26 @@ impl<'b, 'c, 'd> Emitter<'b, 'c, 'd> {
                 variant,
                 args,
             } => {
-                self.builder
-                    .emit(Instruction::make_abc(OP_NEWTABLE, target, 0, 0), line);
-                let type_reg = self.fresh_reg(expr.span)?;
-                emit_const_value(
-                    self.builder,
-                    self.context,
-                    &ConstValue::String(type_name.clone()),
-                    type_reg,
-                    line,
-                )?;
-                let type_key = self.string_constant("__enum_type", expr.span)?;
+                let type_key = self.type_constant(type_name, expr.span)?;
+                let variant_index = self.enum_variant_index(type_name, variant).unwrap_or(0);
+                let type_key_u8 = u8::try_from(type_key)
+                    .map_err(|_| self.error("Enum type constant index exceeds 255", expr.span))?;
+                if type_key_u8 >= 128 {
+                    return Err(self.error("Enum type constant index exceeds 127", expr.span));
+                }
                 self.builder.emit(
-                    Instruction::make_abc(
-                        OP_SETFIELD,
-                        target,
-                        u8::try_from(type_key).unwrap_or(0),
-                        type_reg,
-                    ),
+                    Instruction::make_abc(OP_NEWENUM, target, type_key_u8, variant_index),
                     line,
                 );
-                let variant_reg = self.fresh_reg(expr.span)?;
-                emit_const_value(
-                    self.builder,
-                    self.context,
-                    &ConstValue::String(variant.clone()),
-                    variant_reg,
-                    line,
-                )?;
-                let variant_key = self.string_constant("__enum_variant", expr.span)?;
-                self.builder.emit(
-                    Instruction::make_abc(
-                        OP_SETFIELD,
-                        target,
-                        u8::try_from(variant_key).unwrap_or(0),
-                        variant_reg,
-                    ),
-                    line,
-                );
+                let field_names = self.enum_variant_fields(type_name, variant);
                 for (index, arg) in args.iter().enumerate() {
                     let value_reg = self.fresh_reg(arg.span)?;
                     self.emit_expr(&arg.expr, value_reg)?;
-                    let key = self.string_constant(&index.to_string(), arg.span)?;
+                    let name = field_names
+                        .get(index)
+                        .cloned()
+                        .unwrap_or_else(|| index.to_string());
+                    let key = self.string_constant(&name, arg.span)?;
                     self.builder.emit(
                         Instruction::make_abc(
                             OP_SETFIELD,
@@ -577,8 +667,9 @@ impl<'b, 'c, 'd> Emitter<'b, 'c, 'd> {
                 }
             }
             ExprKind::StructLiteral { type_name, fields } => {
+                let type_key = self.type_constant(type_name, expr.span)?;
                 self.builder
-                    .emit(Instruction::make_abc(OP_NEWTABLE, target, 0, 0), line);
+                    .emit(Instruction::make_abx(OP_NEWSTRUCT, target, type_key), line);
                 for field in fields {
                     let value_reg = self.fresh_reg(field.span)?;
                     self.emit_expr(&field.value, value_reg)?;
@@ -593,7 +684,6 @@ impl<'b, 'c, 'd> Emitter<'b, 'c, 'd> {
                         line,
                     );
                 }
-                self.emit_type_methods(target, type_name, expr.span)?;
             }
             ExprKind::Call { callee, args } => {
                 if let ExprKind::Ident(name) = &callee.kind
@@ -903,52 +993,12 @@ impl<'b, 'c, 'd> Emitter<'b, 'c, 'd> {
                 variant,
                 payload,
             } => {
-                let type_key = self.string_constant("__enum_type", pattern.span)?;
-                let variant_key = self.string_constant("__enum_variant", pattern.span)?;
-                let type_reg = self.fresh_reg(pattern.span)?;
-                let variant_reg = self.fresh_reg(pattern.span)?;
+                let tag_reg = self.fresh_reg(pattern.span)?;
+                self.builder
+                    .emit(Instruction::make_abc(OP_GETTAG, tag_reg, subject, 0), line);
+                let variant_index = self.enum_variant_index(type_name, variant).unwrap_or(0);
                 self.builder.emit(
-                    Instruction::make_abc(
-                        OP_GETFIELD,
-                        type_reg,
-                        subject,
-                        u8::try_from(type_key).unwrap_or(0),
-                    ),
-                    line,
-                );
-                self.builder.emit(
-                    Instruction::make_abc(
-                        OP_GETFIELD,
-                        variant_reg,
-                        subject,
-                        u8::try_from(variant_key).unwrap_or(0),
-                    ),
-                    line,
-                );
-                let expected_type = self.fresh_reg(pattern.span)?;
-                emit_const_value(
-                    self.builder,
-                    self.context,
-                    &ConstValue::String(type_name.clone()),
-                    expected_type,
-                    line,
-                )?;
-                self.builder.emit(
-                    Instruction::make_abc(OP_EQ, 0, type_reg, expected_type),
-                    line,
-                );
-                let failure = self.builder.emit(Instruction::make_sj(OP_JMP, 0), line);
-                failures.push(failure);
-                let expected_variant = self.fresh_reg(pattern.span)?;
-                emit_const_value(
-                    self.builder,
-                    self.context,
-                    &ConstValue::String(variant.clone()),
-                    expected_variant,
-                    line,
-                )?;
-                self.builder.emit(
-                    Instruction::make_abc(OP_EQ, 0, variant_reg, expected_variant),
+                    Instruction::make_abc(OP_EQI, 0, tag_reg, variant_index),
                     line,
                 );
                 let failure = self.builder.emit(Instruction::make_sj(OP_JMP, 0), line);
@@ -956,18 +1006,26 @@ impl<'b, 'c, 'd> Emitter<'b, 'c, 'd> {
                 match payload {
                     crate::ast::EnumPatternPayload::Unit => {}
                     crate::ast::EnumPatternPayload::Tuple(elements) => {
+                        let field_names = self.enum_variant_fields(type_name, variant);
                         for (index, element) in elements.iter().enumerate() {
                             let temp = self.fresh_reg(element.span)?;
-                            let key = self.string_constant(&index.to_string(), element.span)?;
-                            self.builder.emit(
-                                Instruction::make_abc(
-                                    OP_GETFIELD,
-                                    temp,
-                                    subject,
-                                    u8::try_from(key).unwrap_or(0),
-                                ),
-                                line,
-                            );
+                            if let Some(field_name) = field_names.get(index) {
+                                let key = self.string_constant(field_name, element.span)?;
+                                self.builder.emit(
+                                    Instruction::make_abc(
+                                        OP_GETFIELD,
+                                        temp,
+                                        subject,
+                                        u8::try_from(key).unwrap_or(0),
+                                    ),
+                                    line,
+                                );
+                            } else {
+                                self.builder.emit(
+                                    Instruction::make_abc(OP_GETI, temp, subject, index as u8),
+                                    line,
+                                );
+                            }
                             self.emit_pattern(element, temp, failures)?;
                         }
                     }
@@ -1207,15 +1265,25 @@ impl<'b, 'c, 'd> Emitter<'b, 'c, 'd> {
             }
             StmtKind::Continue => {
                 let line = statement.span.line;
-                let Some(loop_ctx) = self.loop_stack.last() else {
-                    return Err(self.error("continue outside loop", statement.span));
+                let continue_target = {
+                    let Some(loop_ctx) = self.loop_stack.last() else {
+                        return Err(self.error("continue outside loop", statement.span));
+                    };
+                    loop_ctx.continue_target
                 };
-                if let Some(target) = loop_ctx.continue_target {
+                if let Some(target) = continue_target {
                     let pc = self.builder.code.len() as u32;
                     self.builder.emit(
                         Instruction::make_sj(OP_JMP, target as i32 - (pc as i32 + 1)),
                         line,
                     );
+                } else {
+                    let patch = self.builder.emit(Instruction::make_sj(OP_JMP, 0), line);
+                    self.loop_stack
+                        .last_mut()
+                        .expect("loop context")
+                        .continue_patches
+                        .push(patch);
                 }
             }
             StmtKind::If(if_expr) => {
@@ -1325,6 +1393,7 @@ impl<'b, 'c, 'd> Emitter<'b, 'c, 'd> {
         let exit_jump = self.builder.emit(Instruction::make_sj(OP_JMP, 0), line);
         self.loop_stack.push(LoopContext {
             continue_target: Some(start),
+            continue_patches: Vec::new(),
             break_patches: Vec::new(),
             break_target: None,
         });
@@ -1348,6 +1417,7 @@ impl<'b, 'c, 'd> Emitter<'b, 'c, 'd> {
         let start = self.builder.code.len() as u32;
         self.loop_stack.push(LoopContext {
             continue_target: Some(start),
+            continue_patches: Vec::new(),
             break_patches: Vec::new(),
             break_target: None,
         });
@@ -1366,6 +1436,20 @@ impl<'b, 'c, 'd> Emitter<'b, 'c, 'd> {
     }
 
     fn emit_for(&mut self, for_stmt: &crate::ast::ForStmt) -> Result<(), CompileError> {
+        if let ExprKind::Range {
+            start,
+            end,
+            inclusive,
+            step,
+        } = &for_stmt.iterable.kind
+        {
+            self.emit_range_for(for_stmt, start, end, *inclusive, step.as_deref())
+        } else {
+            self.emit_iterable_for(for_stmt)
+        }
+    }
+
+    fn emit_iterable_for(&mut self, for_stmt: &crate::ast::ForStmt) -> Result<(), CompileError> {
         let line = for_stmt.span.line;
         let base = self.next_reg;
         self.reserve(base.saturating_add(3));
@@ -1386,6 +1470,7 @@ impl<'b, 'c, 'd> Emitter<'b, 'c, 'd> {
         }
         self.loop_stack.push(LoopContext {
             continue_target: Some(start),
+            continue_patches: Vec::new(),
             break_patches: Vec::new(),
             break_target: None,
         });
@@ -1408,6 +1493,65 @@ impl<'b, 'c, 'd> Emitter<'b, 'c, 'd> {
         self.builder.code[forin_pc as usize] = Instruction::make_asbx(OP_FORIN, base, offset);
         for patch in ctx.break_patches {
             patch_jump(self.builder, patch, end);
+        }
+        Ok(())
+    }
+
+    fn emit_range_for(
+        &mut self,
+        for_stmt: &crate::ast::ForStmt,
+        start: &Expr,
+        end: &Expr,
+        inclusive: bool,
+        step: Option<&Expr>,
+    ) -> Result<(), CompileError> {
+        let line = for_stmt.span.line;
+        let base = self.next_reg;
+        self.reserve(base.saturating_add(3));
+        self.emit_expr(start, base)?;
+        self.emit_expr(end, base.saturating_add(1))?;
+        if let Some(step) = step {
+            self.emit_expr(step, base.saturating_add(2))?;
+        } else {
+            self.builder.emit(
+                Instruction::make_abc(OP_LOADNIL, base.saturating_add(2), 1, 0),
+                line,
+            );
+        }
+        self.builder.emit(
+            Instruction::make_abc(OP_LOADBOOL, base.saturating_add(3), u8::from(inclusive), 0),
+            line,
+        );
+        let prep_pc = self
+            .builder
+            .emit(Instruction::make_asbx(OP_FORPREP, base, 0), line);
+        let body_start = self.builder.code.len() as u32;
+        self.push_scope();
+        if let Some(pattern) = for_stmt.bindings.patterns.first() {
+            self.bind_pattern(pattern, base);
+        }
+        self.loop_stack.push(LoopContext {
+            continue_target: None,
+            continue_patches: Vec::new(),
+            break_patches: Vec::new(),
+            break_target: None,
+        });
+        for statement in &for_stmt.body.statements {
+            self.emit_statement(statement)?;
+        }
+        let ctx = self.loop_stack.pop().expect("loop context");
+        self.pop_scope()?;
+        let forloop_pc = self
+            .builder
+            .emit(Instruction::make_asbx(OP_FORLOOP, base, 0), line);
+        for patch in ctx.continue_patches {
+            patch_jump(self.builder, patch, forloop_pc);
+        }
+        let end_pc = self.builder.code.len() as u32;
+        patch_asbx(self.builder, prep_pc, end_pc);
+        patch_asbx(self.builder, forloop_pc, body_start);
+        for patch in ctx.break_patches {
+            patch_jump(self.builder, patch, end_pc);
         }
         Ok(())
     }
@@ -1602,6 +1746,119 @@ fn patch_jump(builder: &mut ProtoBuilder, index: u32, target: u32) {
     *instruction = Instruction::make_sj(instruction.opcode_raw(), offset);
 }
 
+fn patch_asbx(builder: &mut ProtoBuilder, index: u32, target: u32) {
+    let offset = target as i32 - (index as i32 + 1);
+    let instruction = builder.code[index as usize];
+    builder.code[index as usize] =
+        Instruction::make_asbx(instruction.opcode_raw(), instruction.a(), offset);
+}
+
+fn intern_name(
+    context: &mut ProtoContext<'_>,
+    name: &str,
+    span: Span,
+) -> Result<*mut ObjString, CompileError> {
+    let alloc = &mut *context.alloc;
+    let all_objects = &mut *context.all_objects;
+    context
+        .pool
+        .intern_always(alloc, all_objects, context.gc_color, name.as_bytes())
+        .map(|string| string.as_ptr())
+        .ok_or_else(|| CompileError::at(ElaraStatus::ErrOom, "Out of memory", span))
+}
+
+fn ensure_type_descriptor(
+    context: &mut ProtoContext<'_>,
+    interface: &ModuleInterface,
+    name: &str,
+    span: Span,
+) -> Result<Value, CompileError> {
+    if let Some(value) = context.type_descriptors.get(name).copied() {
+        return Ok(value);
+    }
+    let Some(declaration) = interface.types.get(name) else {
+        return Err(CompileError::syntax(format!("Unknown type '{name}'"), span));
+    };
+    let value = match &declaration.kind {
+        TypeDeclKind::Struct(struct_decl) => {
+            let type_name = intern_name(context, &struct_decl.name, span)?;
+            let mut fields = Vec::with_capacity(struct_decl.fields.len());
+            for field in &struct_decl.fields {
+                fields.push(FieldDesc::new(
+                    intern_name(context, &field.name, span)?,
+                    null_mut(),
+                ));
+            }
+            let Some(descriptor) = ObjStructType::new(
+                context.alloc,
+                context.all_objects,
+                context.gc_color,
+                type_name,
+                &fields,
+            ) else {
+                return Err(CompileError::at(ElaraStatus::ErrOom, "Out of memory", span));
+            };
+            Value::from_obj(descriptor.cast::<GcHeader>(), ObjType::StructType)
+        }
+        TypeDeclKind::Enum(enum_decl) => {
+            let type_name = intern_name(context, &enum_decl.name, span)?;
+            let mut variants = Vec::with_capacity(enum_decl.variants.len());
+            for variant in &enum_decl.variants {
+                let variant_name = intern_name(context, &variant.name, span)?;
+                let field_count = variant.fields.len();
+                let fields_ptr = if field_count == 0 {
+                    null_mut()
+                } else {
+                    let mut fields = Vec::with_capacity(field_count);
+                    for field in &variant.fields {
+                        fields.push(FieldDesc::new(
+                            intern_name(context, &field.name, span)?,
+                            null_mut(),
+                        ));
+                    }
+                    let bytes = field_count
+                        .checked_mul(core::mem::size_of::<FieldDesc>())
+                        .ok_or_else(|| {
+                            CompileError::at(ElaraStatus::ErrOom, "Out of memory", span)
+                        })?;
+                    let Some(raw) = context.alloc.alloc_bytes(bytes) else {
+                        return Err(CompileError::at(ElaraStatus::ErrOom, "Out of memory", span));
+                    };
+                    let ptr = raw.as_ptr().cast::<FieldDesc>();
+                    // SAFETY: `ptr` owns `field_count` FieldDesc slots.
+                    unsafe {
+                        core::ptr::copy_nonoverlapping(fields.as_ptr(), ptr, field_count);
+                    }
+                    ptr
+                };
+                variants.push(VariantDesc::new(
+                    variant_name,
+                    fields_ptr,
+                    u16::try_from(field_count).unwrap_or(u16::MAX),
+                ));
+            }
+            let Some(descriptor) = ObjEnumType::new(
+                context.alloc,
+                context.all_objects,
+                context.gc_color,
+                type_name,
+                &variants,
+            ) else {
+                return Err(CompileError::at(ElaraStatus::ErrOom, "Out of memory", span));
+            };
+            Value::from_obj(descriptor.cast::<GcHeader>(), ObjType::EnumType)
+        }
+        TypeDeclKind::Alias(_) => {
+            return Err(CompileError::syntax(
+                format!("Type '{name}' is not a struct or enum"),
+                span,
+            ));
+        }
+    };
+    context.type_descriptors.insert(name.to_string(), value);
+    Ok(value)
+}
+
 fn emit_function_proto(
     params: &crate::ast::FnParams,
     body: &FnBody,
@@ -1784,6 +2041,7 @@ pub fn emit_module_program(
             decl.span.line,
         );
     }
+    emitter.register_declared_type_methods()?;
     for statement in &module.statements {
         let is_declaration = match &statement.kind {
             StmtKind::Var(_) => true,
@@ -1805,6 +2063,7 @@ pub fn emit_module_program(
             }
         }
     }
+    emitter.register_module_type_constants()?;
     emitter.pop_scope()?;
     drop(emitter);
     Ok(function_registers)
